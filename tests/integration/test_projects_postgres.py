@@ -1,20 +1,5 @@
 import pytest
 
-from app.db.migrate import apply_migrations
-
-
-@pytest.mark.integration
-@pytest.mark.anyio
-async def test_database_migrations_apply_in_a_rolled_back_transaction(
-    postgres_engine, anyio_backend
-):
-    async with postgres_engine.connect() as connection:
-        transaction = await connection.begin()
-        try:
-            await apply_migrations(connection)
-        finally:
-            await transaction.rollback()
-
 
 @pytest.mark.integration
 @pytest.mark.anyio

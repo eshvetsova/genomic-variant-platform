@@ -3,7 +3,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from time import perf_counter
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from app.api.v1.endpoints.projects import router as projects_router
 from app.core.config import Settings
@@ -11,13 +12,15 @@ from app.core.logging_config import configure_logging
 from app.db.session import create_database_resources
 from app.schemas.project import HealthRead
 
+logger = logging.getLogger(__name__)
+
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     app_settings = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        configure_logging()
+        configure_logging(app_settings.LOG_LEVEL)
         engine, session_factory = create_database_resources(app_settings.DATABASE_URL)
         app.state.engine = engine
         app.state.session_factory = session_factory
@@ -33,6 +36,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(projects_router, prefix=app_settings.API_V1_STR)
     request_logger = logging.getLogger("app.requests")
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_exception(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception(
+            "Unhandled exception while processing request method=%s path=%s",
+            request.method,
+            request.url.path,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error"},
+        )
 
     @app.middleware("http")
     async def log_request(request, call_next):

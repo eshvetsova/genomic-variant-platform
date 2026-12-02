@@ -3,9 +3,10 @@ import logging.config
 _configured = False
 
 
-def configure_logging() -> None:
+def configure_logging(level: str = "INFO") -> None:
     global _configured
     if _configured:
+        logging.getLogger().setLevel(level.upper())
         return
 
     logging.config.dictConfig(
@@ -21,7 +22,7 @@ def configure_logging() -> None:
                     "formatter": "standard",
                 }
             },
-            "root": {"handlers": ["console"], "level": "INFO"},
+            "root": {"handlers": ["console"], "level": level.upper()},
         }
     )
     _configured = True

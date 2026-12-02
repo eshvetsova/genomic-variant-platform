@@ -10,5 +10,6 @@ class Settings(BaseSettings):
     DATABASE_URL: SecretStr = SecretStr(
         "postgresql+asyncpg://postgres:postgres@localhost:5432/variants_db"
     )
+    LOG_LEVEL: str = "INFO"
     AWS_REGION: str = "eu-north-1"
     S3_BUCKET_NAME: str = "genomic-variants-bucket-dev"

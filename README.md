@@ -12,7 +12,7 @@ A FastAPI REST API for uploading, filtering, annotating, and summarizing VCF fil
 
 ## Local development
 
-Prerequisites: Python 3.15+, Poetry, and Docker Compose.
+Prerequisites: Python 3.15+ and Poetry. Docker Compose is only needed if you want to run PostgreSQL in Docker.
 
 ```bash
 poetry install --with dev
@@ -22,7 +22,21 @@ docker compose up --build
 
 The Compose stack starts PostgreSQL, applies pending SQL migrations, then starts the API. The API listens on `http://localhost:8000`. The separate test database listens on `127.0.0.1:5433`; the application database listens on `127.0.0.1:5432`.
 
-Configure local credentials and service values in `.env`; do not commit that file. The checked-in Compose credentials are for local development only.
+### Run the API without Docker
+
+Install PostgreSQL locally (or use an existing PostgreSQL server) and create an empty database for the app. Then install the Python dependencies, configure the connection URL, apply the SQL migrations, and start the API:
+
+```bash
+poetry install --with dev
+cp .env.example .env
+# Edit DATABASE_URL in .env to match your local PostgreSQL user, password, host, port, and database.
+poetry run alembic upgrade head
+poetry run uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --reload
+```
+
+The default `.env.example` URL expects PostgreSQL at `localhost:5432` with user/password `postgres` and database `variants_db`. The migration command creates the schema before the API starts. The API is then available at `http://localhost:8000`, with health check at `http://localhost:8000/health`.
+
+Configure local credentials and service values in `.env`; do not commit that file. Set `LOG_LEVEL` there to `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` to change application logging (default: `INFO`). Compose reads `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` from `.env` and uses them for the application database and the separate test database (named `variants_test`). The example values are for local development only.
 
 ### Tests
 
@@ -45,4 +59,4 @@ Project routes are versioned under `/api/v1`:
 
 OpenAPI documentation is available at `/api/v1/openapi.json`.
 
-Migrations are applied by the one-off `migrate` Compose service before the API starts. Migration `0002` converts existing integer project IDs to UUIDs, assigning new IDs to existing rows.
+Database schema changes are managed with Alembic. Run `poetry run alembic upgrade head` to apply pending migrations and `poetry run alembic downgrade -1` to reverse the latest migration. The one-off `migrate` Compose service applies migrations before the API starts.
