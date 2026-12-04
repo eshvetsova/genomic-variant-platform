@@ -1,0 +1,92 @@
+import csv
+import gzip
+import io
+import zlib
+from dataclasses import dataclass
+
+from app.domain.errors import InvalidInputError, PayloadTooLargeError
+
+DEFAULT_MAX_UPLOAD_BYTES = 104_857_600
+
+
+class AnnotationValidationError(InvalidInputError):
+    def __init__(self, message: str, line_number: int = 1) -> None:
+        self.line_number = line_number
+        super().__init__(f"Line {line_number}: {message}")
+
+
+@dataclass(frozen=True)
+class ParsedAnnotation:
+    column_format: str
+    entry_count: int
+
+
+SIMPLIFIED_COLUMNS = 12
+MIN_FULL_COLUMNS = 32
+REQUIRED_COLUMNS = {
+    "AlleleID",
+    "Type",
+    "Name",
+    "Chromosome",
+    "Start",
+    "Stop",
+    "ReferenceAlleleVCF",
+    "AlternateAlleleVCF",
+}
+
+
+def parse_annotation(
+    data: bytes,
+    *,
+    compressed: bool = False,
+    max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+) -> ParsedAnnotation:
+    if len(data) > max_bytes:
+        raise PayloadTooLargeError(f"compressed upload exceeds {max_bytes} bytes")
+    try:
+        if compressed:
+            with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as gzip_stream:
+                data = gzip_stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise PayloadTooLargeError(f"decompressed file exceeds {max_bytes} bytes")
+        text = data.decode("utf-8-sig")
+    except (UnicodeDecodeError, gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        raise AnnotationValidationError("invalid UTF-8 text or gzip stream") from exc
+
+    rows = csv.reader(text.splitlines(), delimiter="\t")
+    try:
+        header = next(rows)
+    except StopIteration as exc:
+        raise AnnotationValidationError("file is empty", 1) from exc
+
+    normalized_header = [column.removeprefix("#").strip() for column in header]
+    column_count = len(normalized_header)
+    if column_count == SIMPLIFIED_COLUMNS:
+        column_format = "simplified"
+    elif column_count >= MIN_FULL_COLUMNS and normalized_header[0] == "AlleleID":
+        column_format = "full"
+    else:
+        raise AnnotationValidationError(
+            "expected 12 simplified columns or at least 32 full ClinVar columns "
+            "beginning with AlleleID",
+            1,
+        )
+    if not REQUIRED_COLUMNS.issubset(normalized_header):
+        missing = ", ".join(sorted(REQUIRED_COLUMNS - set(normalized_header)))
+        raise AnnotationValidationError(f"header is missing required columns: {missing}", 1)
+
+    required_indexes = [normalized_header.index(name) for name in REQUIRED_COLUMNS]
+    entry_count = 0
+    for line_number, row in enumerate(rows, start=2):
+        if not row or all(not value.strip() for value in row):
+            continue
+        if len(row) != column_count:
+            raise AnnotationValidationError(
+                f"expected {column_count} columns, found {len(row)}", line_number
+            )
+        if all(row[index].strip() not in {"", "-", "na", "NA"} for index in required_indexes):
+            entry_count += 1
+
+    if entry_count == 0:
+        raise AnnotationValidationError("file contains no valid annotation entries", 2)
+    return ParsedAnnotation(column_format=column_format, entry_count=entry_count)
