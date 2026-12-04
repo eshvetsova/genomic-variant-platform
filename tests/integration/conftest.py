@@ -8,6 +8,7 @@ from app import models  # noqa: F401
 from app.api.dependencies import get_db
 from app.core.config import Settings
 from app.db.session import Base
+from app.infrastructure.file_storage import InMemoryFileStorage
 from app.main import create_app
 
 
@@ -28,7 +29,10 @@ async def postgres_engine(anyio_backend):
 
 @pytest.fixture
 async def postgres_client(postgres_engine, anyio_backend):
-    app = create_app(Settings(DATABASE_URL=os.environ["TEST_DATABASE_URL"]))
+    app = create_app(
+        Settings(DATABASE_URL=os.environ["TEST_DATABASE_URL"]),
+        file_storage=InMemoryFileStorage(),
+    )
     async with postgres_engine.connect() as connection:
         transaction = await connection.begin()
         session_factory = async_sessionmaker(

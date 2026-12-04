@@ -1,0 +1,63 @@
+import pytest
+
+from tests.samples import annotation_bytes, simplified_annotation_row, vcf_bytes, vcf_record
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_postgres_full_upload_lifecycle_batches_jsonb_long_alleles_and_cascades(
+    postgres_client,
+):
+    project_response = await postgres_client.post(
+        "/api/v1/projects/",
+        json={"name": "File lifecycle", "lead_scientist": "Dr. Integration"},
+    )
+    assert project_response.status_code == 201
+    project_id = project_response.json()["project_id"]
+    storage = postgres_client._transport.app.state.file_storage
+
+    rows = [vcf_record(position, info="DP=7;AF=0.4") for position in range(1, 1002)]
+    long_ref = "A" * 12_000
+    long_alt = "T" * 12_000
+    rows.append(vcf_record(2000, ref=long_ref, alt=long_alt, info="DP=9"))
+    upload = await postgres_client.post(
+        f"/api/v1/projects/{project_id}/vcf/",
+        files={"file": ("cohort.vcf", vcf_bytes(*rows))},
+    )
+    assert upload.status_code == 201
+    vcf_id = upload.json()["vcf_file_id"]
+    vcf_key = next(key for key in storage.files if "/vcf/" in key)
+
+    first_page = await postgres_client.get(
+        f"/api/v1/projects/{project_id}/vcf/{vcf_id}?limit=1000&offset=0"
+    )
+    last_page = await postgres_client.get(
+        f"/api/v1/projects/{project_id}/vcf/{vcf_id}?limit=10&offset=1000"
+    )
+    assert len(first_page.json()["variants"]) == 1000
+    assert first_page.json()["variants"][0]["info"] == {"DP": 7, "AF": 0.4}
+    assert len(last_page.json()["variants"]) == 2
+    long_variant = last_page.json()["variants"][-1]
+    assert len(long_variant["ref"]) == len(long_variant["alt"]) == 12_000
+
+    annotation = await postgres_client.post(
+        f"/api/v1/projects/{project_id}/annotation/",
+        files={"file": ("clinvar.tsv", annotation_bytes(simplified_annotation_row()))},
+    )
+    assert annotation.status_code == 201
+    annotation_id = annotation.json()["annotation_file_id"]
+    annotation_key = next(key for key in storage.files if "/annotation/" in key)
+
+    vcf_delete = await postgres_client.delete(f"/api/v1/projects/{project_id}/vcf/{vcf_id}")
+    assert vcf_delete.status_code == 204
+    assert vcf_key not in storage.files
+    assert (
+        await postgres_client.get(f"/api/v1/projects/{project_id}/vcf/{vcf_id}")
+    ).status_code == 404
+
+    project_delete = await postgres_client.delete(f"/api/v1/projects/{project_id}/")
+    assert project_delete.status_code == 204
+    assert annotation_key not in storage.files
+    assert (
+        await postgres_client.get(f"/api/v1/projects/{project_id}/annotation/{annotation_id}")
+    ).status_code == 404
