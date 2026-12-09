@@ -69,6 +69,20 @@ Project routes are versioned under `/api/v1`:
 
 OpenAPI documentation is available at `/api/v1/openapi.json`.
 
+### Try file uploads
+
+Set `PROJECT_ID` to an existing project's UUID. Both endpoints accept a multipart upload in the `file` field:
+
+```bash
+PROJECT_ID=<project-uuid>
+curl -F "file=@sample.vcf" "http://localhost:8000/api/v1/projects/${PROJECT_ID}/vcf/"
+curl -F "file=@sample.tsv" "http://localhost:8000/api/v1/projects/${PROJECT_ID}/annotation/"
+```
+
+The annotation example uses a supported tab-separated `.tsv` file; `.txt`, `.tsv.gz`, and `.txt.gz` are also accepted.
+
+Duplicate uploads are allowed intentionally; each upload receives its own file ID and storage object. For annotation files, rows with the wrong number of columns reject the upload, while rows with empty required values are skipped and excluded from `entry_count`.
+
 Database schema changes are managed with Alembic. Run `poetry run alembic upgrade head` to apply pending migrations and `poetry run alembic downgrade -1` to reverse the latest migration. The one-off `migrate` Compose service applies migrations before the API starts.
 
 VCF uploads are stored in the configured S3-compatible bucket, and their metadata and parsed variants are stored in PostgreSQL. Multiallelic VCF records are stored as one variant row per alternate allele; `variant_count` counts those rows.

@@ -40,6 +40,7 @@ async def postgres_client(postgres_engine, anyio_backend):
             expire_on_commit=False,
             join_transaction_mode="create_savepoint",
         )
+        app.state.test_session_factory = session_factory
 
         async def override_get_db():
             async with session_factory() as session:

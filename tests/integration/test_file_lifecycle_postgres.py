@@ -1,5 +1,9 @@
-import pytest
+from uuid import UUID
 
+import pytest
+from sqlalchemy import func, select
+
+from app.models.vcf import Variant
 from tests.samples import annotation_bytes, simplified_annotation_row, vcf_bytes, vcf_record
 
 
@@ -16,7 +20,10 @@ async def test_postgres_full_upload_lifecycle_batches_jsonb_long_alleles_and_cas
     project_id = project_response.json()["project_id"]
     storage = postgres_client._transport.app.state.file_storage
 
-    rows = [vcf_record(position, info="DP=7;AF=0.4") for position in range(1, 1002)]
+    rows = [
+        vcf_record(position, info="DP=7;AF=0.4", filter="." if position == 1 else "PASS")
+        for position in range(1, 1002)
+    ]
     long_ref = "A" * 12_000
     long_alt = "T" * 12_000
     rows.append(vcf_record(2000, ref=long_ref, alt=long_alt, info="DP=9"))
@@ -27,6 +34,24 @@ async def test_postgres_full_upload_lifecycle_batches_jsonb_long_alleles_and_cas
     assert upload.status_code == 201
     vcf_id = upload.json()["vcf_file_id"]
     vcf_key = next(key for key in storage.files if "/vcf/" in key)
+    session_factory = postgres_client._transport.app.state.test_session_factory
+    async with session_factory() as session:
+        variant_count = await session.scalar(
+            select(func.count()).select_from(Variant).where(Variant.vcf_file_id == UUID(vcf_id))
+        )
+        af = await session.scalar(
+            select(Variant.af).where(Variant.vcf_file_id == UUID(vcf_id), Variant.pos == 1)
+        )
+        filter_value = await session.scalar(
+            select(Variant.filter).where(Variant.vcf_file_id == UUID(vcf_id), Variant.pos == 1)
+        )
+        missing_af = await session.scalar(
+            select(Variant.af).where(Variant.vcf_file_id == UUID(vcf_id), Variant.pos == 2000)
+        )
+    assert variant_count == 1002
+    assert af == 0.4
+    assert filter_value is None
+    assert missing_af is None
 
     first_page = await postgres_client.get(
         f"/api/v1/projects/{project_id}/vcf/{vcf_id}?limit=1000&offset=0"
@@ -50,6 +75,11 @@ async def test_postgres_full_upload_lifecycle_batches_jsonb_long_alleles_and_cas
 
     vcf_delete = await postgres_client.delete(f"/api/v1/projects/{project_id}/vcf/{vcf_id}")
     assert vcf_delete.status_code == 204
+    async with session_factory() as session:
+        remaining_variants = await session.scalar(
+            select(func.count()).select_from(Variant).where(Variant.vcf_file_id == UUID(vcf_id))
+        )
+    assert remaining_variants == 0
     assert vcf_key not in storage.files
     assert (
         await postgres_client.get(f"/api/v1/projects/{project_id}/vcf/{vcf_id}")

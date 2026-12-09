@@ -22,7 +22,7 @@ class VariantRead(BaseModel):
     ref: str
     alt: str
     qual: float | None
-    filter: str
+    filter: str | None
     af: float | None
     info: dict
 

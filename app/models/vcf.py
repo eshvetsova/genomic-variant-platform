@@ -39,6 +39,6 @@ class Variant(Base):
     ref: Mapped[str] = mapped_column(String, nullable=False)
     alt: Mapped[str] = mapped_column(String, nullable=False)
     qual: Mapped[float | None] = mapped_column(Float, nullable=True)
-    filter: Mapped[str] = mapped_column(String, nullable=False)
+    filter: Mapped[str | None] = mapped_column(String, nullable=True)
     af: Mapped[float | None] = mapped_column(Float, nullable=True)
     info: Mapped[dict] = mapped_column(JSONB, nullable=False)

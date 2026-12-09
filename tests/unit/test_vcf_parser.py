@@ -38,6 +38,25 @@ def test_parser_expands_records_and_normalizes_variant_fields():
     assert parsed.variants[-1].info == {"AF": 0.2, "DB": True}
 
 
+def test_missing_af_is_stored_as_none():
+    parsed = parse_vcf(vcf_bytes(vcf_record(info="DP=10")), compressed=False)
+
+    assert parsed.variants[0].af is None
+
+
+def test_filter_dot_is_normalized_to_none():
+    parsed = parse_vcf(vcf_bytes(vcf_record(filter=".")), compressed=False)
+
+    assert parsed.variants[0].filter is None
+
+
+def test_vcf_requires_fileformat_line_before_column_header():
+    data = VCF_HEADER.replace(b"##fileformat=VCFv4.2\n", b"")
+
+    with pytest.raises(VCFValidationError, match="missing ##fileformat line"):
+        parse_vcf(data, compressed=False)
+
+
 def test_multiallelic_record_creates_one_variant_per_alt_with_matching_af():
     parsed = parse_vcf(
         vcf_bytes(vcf_record(alt="G,T", info="AF=0.25,0.1;DP=10")),
@@ -178,14 +197,27 @@ def test_duplicate_allele_is_rejected_on_second_record_line():
     assert error.value.line_number == 4
 
 
-def test_reference_only_alt_is_skipped():
-    parsed = parse_vcf(
-        vcf_bytes(vcf_record(100, alt="."), vcf_record(200, alt="G")),
-        compressed=False,
-    )
+def test_reference_only_alt_is_rejected_instead_of_silently_skipped():
+    with pytest.raises(
+        VCFValidationError, match="ALT='.' reference-only records are not supported"
+    ):
+        parse_vcf(vcf_bytes(vcf_record(100, alt=".")), compressed=False)
 
-    assert len(parsed.variants) == 1
-    assert parsed.variants[0].pos == 200
+
+def test_vcf_stream_parser_yields_records_without_materializing_a_list(tmp_path):
+    from app.parsers.vcf import parse_vcf_stream
+
+    path = tmp_path / "sample.vcf"
+    path.write_bytes(vcf_bytes(vcf_record(100), vcf_record(200, alt="G")))
+
+    sample_count, variants = parse_vcf_stream(path, compressed=False)
+
+    assert sample_count == 0
+    assert iter(variants) is variants
+    assert next(variants).pos == 100
+    assert next(variants).pos == 200
+    with pytest.raises(StopIteration):
+        next(variants)
 
 
 def test_invalid_column_header_reports_header_line():

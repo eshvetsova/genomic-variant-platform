@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Protocol
 
 from app.core.config import Settings
@@ -10,6 +11,8 @@ logger = logging.getLogger(__name__)
 
 class FileStorage(Protocol):
     async def put(self, key: str, content: bytes) -> None: ...
+
+    async def put_file(self, key: str, path: Path) -> None: ...
 
     async def delete(self, key: str) -> None: ...
 
@@ -37,6 +40,13 @@ class S3FileStorage:
             Key=key,
             Body=content,
         )
+
+    async def put_file(self, key: str, path: Path) -> None:
+        def upload() -> None:
+            with path.open("rb") as body:
+                self.client.upload_fileobj(body, self.bucket, key)
+
+        await asyncio.to_thread(upload)
 
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)
@@ -68,6 +78,9 @@ class InMemoryFileStorage:
 
     async def put(self, key: str, content: bytes) -> None:
         self.files[key] = content
+
+    async def put_file(self, key: str, path: Path) -> None:
+        self.files[key] = await asyncio.to_thread(path.read_bytes)
 
     async def delete(self, key: str) -> None:
         self.files.pop(key, None)
@@ -128,6 +141,34 @@ async def upload_record(
         await session.flush()
         write_attempted = True
         await storage.put(key, content)
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        if write_attempted:
+            try:
+                await storage.delete(key)
+            except Exception:
+                logger.error(
+                    "Failed to remove uploaded object after DB failure s3_key=%s",
+                    key,
+                    exc_info=True,
+                )
+        raise
+
+
+async def upload_file_record(
+    session,
+    storage: FileStorage,
+    key: str,
+    path: Path,
+    stage_rows: Callable[[], Awaitable[None]],
+) -> None:
+    write_attempted = False
+    try:
+        await stage_rows()
+        await session.flush()
+        write_attempted = True
+        await storage.put_file(key, path)
         await session.commit()
     except Exception:
         await session.rollback()

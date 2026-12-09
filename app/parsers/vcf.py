@@ -2,8 +2,12 @@ import gzip
 import io
 import math
 import re
+import sqlite3
 import zlib
+from collections.abc import Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from app.domain.errors import InvalidInputError, PayloadTooLargeError
@@ -29,7 +33,7 @@ class ParsedVariant:
     ref: str
     alt: str
     qual: float | None
-    filter: str
+    filter: str | None
     af: float | None
     info: dict[str, Any]
 
@@ -72,33 +76,46 @@ def _parse_info(raw_info: str, line_number: int) -> dict[str, Any]:
     return info
 
 
-def parse_vcf(
-    data: bytes,
+def _iter_vcf_events(
+    data: bytes | Path,
     *,
     compressed: bool,
     max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
-) -> ParsedVCF:
+) -> Iterator[tuple[str, int | ParsedVariant]]:
     """Parse VCF records, expanding one row per alternate allele."""
-    if len(data) > max_bytes:
+    if isinstance(data, bytes) and len(data) > max_bytes:
         raise PayloadTooLargeError(f"compressed upload exceeds {max_bytes} bytes")
+    stack = ExitStack()
     try:
-        if compressed:
-            with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as gzip_stream:
-                data = gzip_stream.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise PayloadTooLargeError(f"decompressed file exceeds {max_bytes} bytes")
-        text = data.decode("utf-8-sig")
+        raw = stack.enter_context(data.open("rb")) if isinstance(data, Path) else io.BytesIO(data)
+        binary = stack.enter_context(gzip.GzipFile(fileobj=raw, mode="rb")) if compressed else raw
+        stream = stack.enter_context(io.TextIOWrapper(binary, encoding="utf-8-sig", newline=""))
     except (UnicodeDecodeError, gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        stack.close()
         raise VCFValidationError("invalid UTF-8 VCF data or gzip stream", 1) from exc
-    lines = text.splitlines()
     header: list[str] | None = None
+    saw_fileformat = False
     sample_count = 0
-    variants: list[ParsedVariant] = []
-    seen_alleles: set[tuple[str, int, str, str]] = set()
+    seen_alleles = sqlite3.connect("", check_same_thread=False)
+    seen_alleles.execute(
+        "CREATE TABLE alleles (chrom TEXT, pos INTEGER, ref TEXT, alt TEXT, "
+        "PRIMARY KEY (chrom, pos, ref, alt))"
+    )
 
     try:
-        for line_number, line in enumerate(lines, start=1):
+        decompressed_bytes = 0
+        line_number = 1
+        for line_number, raw_line in enumerate(stream, start=1):
+            decompressed_bytes += len(raw_line.encode("utf-8"))
+            if decompressed_bytes > max_bytes:
+                raise PayloadTooLargeError(f"decompressed file exceeds {max_bytes} bytes")
+            line = raw_line.rstrip("\r\n")
             if not line:
+                continue
+            if not saw_fileformat:
+                if not line.startswith("##fileformat=VCF"):
+                    raise VCFValidationError("missing ##fileformat line", line_number)
+                saw_fileformat = True
                 continue
             if line.startswith("##"):
                 if header is not None:
@@ -116,6 +133,7 @@ def parse_vcf(
                 if len(header) > 8 and header[8] != "FORMAT":
                     raise VCFValidationError(f"Line {line_number}: expected FORMAT column")
                 sample_count = max(0, len(header) - 9)
+                yield ("header", sample_count)
                 continue
 
             if header is None:
@@ -155,6 +173,10 @@ def parse_vcf(
             alts = raw_alts.split(",")
             if any(not alt for alt in alts):
                 raise VCFValidationError(f"Line {line_number}: ALT contains an empty allele")
+            if "." in alts:
+                raise VCFValidationError(
+                    f"Line {line_number}: ALT='.' reference-only records are not supported"
+                )
 
             raw_af = info.get("AF")
             af_values = raw_af if isinstance(raw_af, list) else [raw_af]
@@ -184,13 +206,14 @@ def parse_vcf(
                             f"Line {line_number}: AF values must be between 0 and 1"
                         )
 
-                if alt == ".":
-                    continue
-                allele = (chrom, pos, ref, alt)
-                if allele in seen_alleles:
+                try:
+                    seen_alleles.execute(
+                        "INSERT INTO alleles VALUES (?, ?, ?, ?)", (chrom, pos, ref, alt)
+                    )
+                except sqlite3.IntegrityError:
                     raise VCFValidationError(f"Line {line_number}: duplicate variant allele")
-                seen_alleles.add(allele)
-                variants.append(
+                yield (
+                    "variant",
                     ParsedVariant(
                         chrom=chrom,
                         pos=pos,
@@ -198,13 +221,46 @@ def parse_vcf(
                         ref=ref,
                         alt=alt,
                         qual=qual,
-                        filter=filter_value,
+                        filter=None if filter_value == "." else filter_value,
                         af=af,
                         info=info,
-                    )
+                    ),
                 )
-    except VCFValidationError:
+    except VCFValidationError, PayloadTooLargeError:
+        stack.close()
         raise
+    except (UnicodeDecodeError, gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        stack.close()
+        raise VCFValidationError("invalid UTF-8 VCF data or gzip stream", line_number) from exc
+    finally:
+        stack.close()
+        seen_alleles.close()
     if header is None:
         raise VCFValidationError("VCF is missing the #CHROM column header", 1)
-    return ParsedVCF(sample_count=sample_count, variants=variants)
+
+
+def parse_vcf_stream(
+    data: bytes | Path, *, compressed: bool, max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
+) -> tuple[int, Iterator[ParsedVariant]]:
+    events = _iter_vcf_events(data, compressed=compressed, max_bytes=max_bytes)
+    try:
+        kind, sample_count = next(events)
+    except StopIteration as exc:
+        raise VCFValidationError("VCF is missing the #CHROM column header", 1) from exc
+    if kind != "header" or not isinstance(sample_count, int):
+        raise VCFValidationError("VCF is missing the #CHROM column header", 1)
+
+    def variants() -> Iterator[ParsedVariant]:
+        for event_kind, value in events:
+            if event_kind == "variant":
+                assert isinstance(value, ParsedVariant)
+                yield value
+
+    return sample_count, variants()
+
+
+def parse_vcf(
+    data: bytes | Path, *, compressed: bool, max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
+) -> ParsedVCF:
+    sample_count, variants = parse_vcf_stream(data, compressed=compressed, max_bytes=max_bytes)
+    return ParsedVCF(sample_count=sample_count, variants=list(variants))

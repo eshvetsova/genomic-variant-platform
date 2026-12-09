@@ -50,6 +50,21 @@ async def test_vcf_list_and_detail_return_200_and_page_variants(file_api_client)
 
 
 @pytest.mark.anyio
+async def test_vcf_filter_dot_is_returned_as_null(file_api_client):
+    result = file_api_client
+    uploaded = await result.client.post(
+        f"/api/v1/projects/{PROJECT_ID}/vcf/",
+        files={"file": ("sample.vcf", vcf_bytes(vcf_record(filter=".")))},
+    )
+    vcf_id = uploaded.json()["vcf_file_id"]
+
+    detail = await result.client.get(f"/api/v1/projects/{PROJECT_ID}/vcf/{vcf_id}")
+
+    assert detail.status_code == 200
+    assert detail.json()["variants"][0]["filter"] is None
+
+
+@pytest.mark.anyio
 async def test_vcf_delete_returns_204_and_removes_object_after_commit(file_api_client):
     result = file_api_client
     uploaded = await result.client.post(
@@ -116,6 +131,17 @@ async def test_422_for_invalid_extension_and_invalid_query(file_api_client):
     bad_page = await result.client.get(f"/api/v1/projects/{PROJECT_ID}/vcf/x?limit=1001")
     assert bad_upload.status_code == 422
     assert bad_page.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_vcf_reference_only_alt_is_rejected_with_clear_validation_error(file_api_client):
+    response = await file_api_client.client.post(
+        f"/api/v1/projects/{PROJECT_ID}/vcf/",
+        files={"file": ("reference.vcf", vcf_bytes(vcf_record(alt=".")))},
+    )
+
+    assert response.status_code == 422
+    assert "ALT='.' reference-only records are not supported" in response.json()["detail"]
 
 
 @pytest.mark.anyio

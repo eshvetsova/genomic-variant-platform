@@ -29,8 +29,9 @@ def vcf_record(
     info: str = ".",
     chrom: str = "chr1",
     qual: str = ".",
+    filter: str = "PASS",
 ) -> bytes:
-    return f"{chrom}\t{pos}\t.\t{ref}\t{alt}\t{qual}\tPASS\t{info}\n".encode()
+    return f"{chrom}\t{pos}\t.\t{ref}\t{alt}\t{qual}\t{filter}\t{info}\n".encode()
 
 
 def vcf_bytes(*records: bytes) -> bytes:

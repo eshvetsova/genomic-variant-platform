@@ -2,7 +2,10 @@ import csv
 import gzip
 import io
 import zlib
+from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
+from typing import TextIO
 
 from app.domain.errors import InvalidInputError, PayloadTooLargeError
 
@@ -35,25 +38,44 @@ REQUIRED_COLUMNS = {
 }
 
 
+def _bounded_lines(stream: TextIO, max_bytes: int):
+    total = 0
+    try:
+        for line in stream:
+            total += len(line.encode("utf-8"))
+            if total > max_bytes:
+                raise PayloadTooLargeError(f"decompressed file exceeds {max_bytes} bytes")
+            yield line
+    except (UnicodeDecodeError, gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        raise AnnotationValidationError("invalid UTF-8 text or gzip stream") from exc
+    finally:
+        stream.close()
+
+
 def parse_annotation(
-    data: bytes,
+    data: bytes | Path,
     *,
     compressed: bool = False,
     max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
 ) -> ParsedAnnotation:
-    if len(data) > max_bytes:
+    """Validate ClinVar TSV rows.
+
+    Wrong column counts reject the file; rows with empty required values are skipped.
+    """
+    if isinstance(data, bytes) and len(data) > max_bytes:
         raise PayloadTooLargeError(f"compressed upload exceeds {max_bytes} bytes")
+    stack = ExitStack()
     try:
-        if compressed:
-            with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as gzip_stream:
-                data = gzip_stream.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise PayloadTooLargeError(f"decompressed file exceeds {max_bytes} bytes")
-        text = data.decode("utf-8-sig")
+        raw = stack.enter_context(data.open("rb")) if isinstance(data, Path) else io.BytesIO(data)
+        binary = stack.enter_context(gzip.GzipFile(fileobj=raw, mode="rb")) if compressed else raw
+        text: TextIO = stack.enter_context(
+            io.TextIOWrapper(binary, encoding="utf-8-sig", newline="")
+        )
     except (UnicodeDecodeError, gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        stack.close()
         raise AnnotationValidationError("invalid UTF-8 text or gzip stream") from exc
 
-    rows = csv.reader(text.splitlines(), delimiter="\t")
+    rows = csv.reader(_bounded_lines(text, max_bytes), delimiter="\t")
     try:
         header = next(rows)
     except StopIteration as exc:
@@ -89,4 +111,5 @@ def parse_annotation(
 
     if entry_count == 0:
         raise AnnotationValidationError("file contains no valid annotation entries", 2)
+    stack.close()
     return ParsedAnnotation(column_format=column_format, entry_count=entry_count)

@@ -249,6 +249,7 @@ def test_s3_client_configuration_and_bucket_initializer_with_moto():
             AWS_ACCESS_KEY_ID="test",
             AWS_SECRET_ACCESS_KEY="test",
             S3_BUCKET_NAME="initializer-test",
+            S3_ENDPOINT_URL=None,
         )
         client = create_s3_client(settings)
         ensure_local_bucket(client, settings.S3_BUCKET_NAME)
