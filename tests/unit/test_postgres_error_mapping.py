@@ -17,3 +17,9 @@ def test_constraint_name_returns_none_for_other_integrity_errors():
     integrity_error = IntegrityError("INSERT", {}, Exception("foreign key failure"))
 
     assert _constraint_name(integrity_error) is None
+
+
+def test_constraint_name_handles_cyclic_exception_graph():
+    error = Exception("self wrapped")
+    error.orig = error
+    assert _constraint_name(error) is None

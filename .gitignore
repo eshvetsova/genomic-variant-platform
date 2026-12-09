@@ -29,6 +29,10 @@ build/
 dist/
 *.egg-info/
 
+# Local scripts and datasets
+/scripts/
+/datasets/
+
 # Editor and OS files
 .DS_Store
 .idea/
