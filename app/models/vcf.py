@@ -37,7 +37,7 @@ class Variant(Base):
     pos: Mapped[int] = mapped_column(BigInteger, nullable=False)
     vcf_id: Mapped[str | None] = mapped_column(String, nullable=True)
     ref: Mapped[str] = mapped_column(String, nullable=False)
-    alt: Mapped[str] = mapped_column(String, nullable=False)
+    alt: Mapped[str | None] = mapped_column(String, nullable=True)
     qual: Mapped[float | None] = mapped_column(Float, nullable=True)
     filter: Mapped[str | None] = mapped_column(String, nullable=True)
     af: Mapped[float | None] = mapped_column(Float, nullable=True)

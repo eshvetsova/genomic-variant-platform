@@ -134,14 +134,27 @@ async def test_422_for_invalid_extension_and_invalid_query(file_api_client):
 
 
 @pytest.mark.anyio
-async def test_vcf_reference_only_alt_is_rejected_with_clear_validation_error(file_api_client):
+async def test_vcf_upload_stores_reference_only_alt_rows_with_null_alt(file_api_client):
     response = await file_api_client.client.post(
         f"/api/v1/projects/{PROJECT_ID}/vcf/",
-        files={"file": ("reference.vcf", vcf_bytes(vcf_record(alt=".")))},
+        files={
+            "file": (
+                "mixed.vcf",
+                vcf_bytes(vcf_record(100, alt="."), vcf_record(200, alt="G")),
+            )
+        },
     )
 
-    assert response.status_code == 422
-    assert "ALT='.' reference-only records are not supported" in response.json()["detail"]
+    assert response.status_code == 201
+    assert response.json()["variant_count"] == 2
+    detail = await file_api_client.client.get(
+        f"/api/v1/projects/{PROJECT_ID}/vcf/{response.json()['vcf_file_id']}"
+    )
+    variants = detail.json()["variants"]
+    assert [(variant["pos"], variant["alt"]) for variant in variants] == [
+        (100, None),
+        (200, "G"),
+    ]
 
 
 @pytest.mark.anyio

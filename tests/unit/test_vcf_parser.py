@@ -197,11 +197,18 @@ def test_duplicate_allele_is_rejected_on_second_record_line():
     assert error.value.line_number == 4
 
 
-def test_reference_only_alt_is_rejected_instead_of_silently_skipped():
-    with pytest.raises(
-        VCFValidationError, match="ALT='.' reference-only records are not supported"
-    ):
-        parse_vcf(vcf_bytes(vcf_record(100, alt=".")), compressed=False)
+def test_reference_only_alt_is_kept_as_a_variant_with_null_alt():
+    parsed = parse_vcf(
+        vcf_bytes(vcf_record(100, alt="."), vcf_record(200, alt="G")),
+        compressed=False,
+    )
+
+    assert len(parsed.variants) == 2
+    assert parsed.variants[0].pos == 100
+    assert parsed.variants[0].alt is None
+    assert parsed.variants[0].af is None
+    assert parsed.variants[1].pos == 200
+    assert parsed.variants[1].alt == "G"
 
 
 def test_vcf_stream_parser_yields_records_without_materializing_a_list(tmp_path):

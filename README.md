@@ -85,7 +85,7 @@ Duplicate uploads are allowed intentionally; each upload receives its own file I
 
 Database schema changes are managed with Alembic. Run `poetry run alembic upgrade head` to apply pending migrations and `poetry run alembic downgrade -1` to reverse the latest migration. The one-off `migrate` Compose service applies migrations before the API starts.
 
-VCF uploads are stored in the configured S3-compatible bucket, and their metadata and parsed variants are stored in PostgreSQL. Multiallelic VCF records are stored as one variant row per alternate allele; `variant_count` counts those rows.
+VCF uploads are stored in the configured S3-compatible bucket, and their metadata and parsed variants are stored in PostgreSQL. Multiallelic VCF records are stored as one variant row per alternate allele; `variant_count` counts those rows. Reference-only records with `ALT=.` are retained with a null `alt` value.
 
 Upload routes return `201 Created` with a `Location` header pointing to the uploaded resource's GET route. VCF detail responses page variants with `limit` (1–1000, default 100) and `offset` (default 0). Upload bodies above `MAX_UPLOAD_BYTES` are rejected with `413 Payload Too Large`; invalid inputs return `422`.
 

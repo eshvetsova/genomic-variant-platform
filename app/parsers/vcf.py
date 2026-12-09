@@ -31,7 +31,7 @@ class ParsedVariant:
     pos: int
     vcf_id: str | None
     ref: str
-    alt: str
+    alt: str | None
     qual: float | None
     filter: str | None
     af: float | None
@@ -170,17 +170,20 @@ def _iter_vcf_events(
                     raise VCFValidationError(f"Line {line_number}: QUAL must be finite")
 
             info = _parse_info(raw_info, line_number)
-            alts = raw_alts.split(",")
-            if any(not alt for alt in alts):
+            reference_only = raw_alts == "."
+            alts: list[str | None] = [None] if reference_only else raw_alts.split(",")
+            if any(alt == "" for alt in alts):
                 raise VCFValidationError(f"Line {line_number}: ALT contains an empty allele")
             if "." in alts:
                 raise VCFValidationError(
-                    f"Line {line_number}: ALT='.' reference-only records are not supported"
+                    f"Line {line_number}: ALT='.' must be the only alternate allele"
                 )
 
             raw_af = info.get("AF")
             af_values = raw_af if isinstance(raw_af, list) else [raw_af]
-            if raw_af is None:
+            if reference_only:
+                af_values = [None]
+            elif raw_af is None:
                 af_values = [None] * len(alts)
             elif len(af_values) != len(alts):
                 raise VCFValidationError(
@@ -208,7 +211,8 @@ def _iter_vcf_events(
 
                 try:
                     seen_alleles.execute(
-                        "INSERT INTO alleles VALUES (?, ?, ?, ?)", (chrom, pos, ref, alt)
+                        "INSERT INTO alleles VALUES (?, ?, ?, ?)",
+                        (chrom, pos, ref, alt if alt is not None else "."),
                     )
                 except sqlite3.IntegrityError:
                     raise VCFValidationError(f"Line {line_number}: duplicate variant allele")

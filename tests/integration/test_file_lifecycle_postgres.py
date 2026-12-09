@@ -24,6 +24,7 @@ async def test_postgres_full_upload_lifecycle_batches_jsonb_long_alleles_and_cas
         vcf_record(position, info="DP=7;AF=0.4", filter="." if position == 1 else "PASS")
         for position in range(1, 1002)
     ]
+    rows.append(vcf_record(1002, alt=".", info="DP=8"))
     long_ref = "A" * 12_000
     long_alt = "T" * 12_000
     rows.append(vcf_record(2000, ref=long_ref, alt=long_alt, info="DP=9"))
@@ -40,15 +41,29 @@ async def test_postgres_full_upload_lifecycle_batches_jsonb_long_alleles_and_cas
             select(func.count()).select_from(Variant).where(Variant.vcf_file_id == UUID(vcf_id))
         )
         af = await session.scalar(
-            select(Variant.af).where(Variant.vcf_file_id == UUID(vcf_id), Variant.pos == 1)
+            select(Variant.af).where(
+                Variant.vcf_file_id == UUID(vcf_id), Variant.pos == 1, Variant.alt == "C"
+            )
         )
         filter_value = await session.scalar(
-            select(Variant.filter).where(Variant.vcf_file_id == UUID(vcf_id), Variant.pos == 1)
+            select(Variant.filter).where(
+                Variant.vcf_file_id == UUID(vcf_id), Variant.pos == 1, Variant.alt == "C"
+            )
+        )
+        reference_only_count = await session.scalar(
+            select(func.count())
+            .select_from(Variant)
+            .where(
+                Variant.vcf_file_id == UUID(vcf_id),
+                Variant.pos == 1002,
+                Variant.alt.is_(None),
+            )
         )
         missing_af = await session.scalar(
             select(Variant.af).where(Variant.vcf_file_id == UUID(vcf_id), Variant.pos == 2000)
         )
-    assert variant_count == 1002
+    assert variant_count == 1003
+    assert reference_only_count == 1
     assert af == 0.4
     assert filter_value is None
     assert missing_af is None
@@ -61,7 +76,7 @@ async def test_postgres_full_upload_lifecycle_batches_jsonb_long_alleles_and_cas
     )
     assert len(first_page.json()["variants"]) == 1000
     assert first_page.json()["variants"][0]["info"] == {"DP": 7, "AF": 0.4}
-    assert len(last_page.json()["variants"]) == 2
+    assert len(last_page.json()["variants"]) == 3
     long_variant = last_page.json()["variants"][-1]
     assert len(long_variant["ref"]) == len(long_variant["alt"]) == 12_000
 
