@@ -9,6 +9,7 @@ from sqlalchemy import (
     Integer,
     String,
     Uuid,
+    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -23,6 +24,8 @@ class VcfFile(ProjectFileMixin, Base):
     vcf_file_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     sample_count: Mapped[int] = mapped_column(Integer, nullable=False)
     variant_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    assembly: Mapped[str | None] = mapped_column(String(16))
+    annotation_completed: Mapped[bool] = mapped_column(nullable=False, server_default=false())
 
 
 class Variant(Base):

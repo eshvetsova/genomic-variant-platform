@@ -31,10 +31,11 @@ REQUIRED_COLUMNS = {
     "Type",
     "Name",
     "Chromosome",
-    "Start",
     "Stop",
     "ReferenceAlleleVCF",
     "AlternateAlleleVCF",
+    "GeneSymbol",
+    "ClinicalSignificance",
 }
 
 
@@ -96,8 +97,13 @@ def parse_annotation(
     if not REQUIRED_COLUMNS.issubset(normalized_header):
         missing = ", ".join(sorted(REQUIRED_COLUMNS - set(normalized_header)))
         raise AnnotationValidationError(f"header is missing required columns: {missing}", 1)
+    position_column = "PositionVCF" if "PositionVCF" in normalized_header else "Start"
+    if position_column not in normalized_header:
+        raise AnnotationValidationError("header requires PositionVCF or Start", 1)
 
-    required_indexes = [normalized_header.index(name) for name in REQUIRED_COLUMNS]
+    required_indexes = [
+        normalized_header.index(name) for name in REQUIRED_COLUMNS | {position_column}
+    ]
     entry_count = 0
     for line_number, row in enumerate(rows, start=2):
         if not row or all(not value.strip() for value in row):

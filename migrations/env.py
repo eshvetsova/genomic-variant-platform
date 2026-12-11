@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import Settings
 from app.db.session import Base
-from app.models import AnnotationFile, Project, Variant, VcfFile  # noqa: F401
+from app.models import AnnotationFile, Project, Variant, VariantAnnotation, VcfFile  # noqa: F401
 
 config = context.config
 

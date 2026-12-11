@@ -1,11 +1,15 @@
 import gzip
+from types import SimpleNamespace
 
 import pytest
 
 from app.domain.errors import PayloadTooLargeError
+from app.parsers import annotation as parser
 from app.parsers.annotation import AnnotationValidationError, parse_annotation
 from tests.samples import (
+    FULL_ANNOTATION_HEADER,
     annotation_bytes,
+    full_annotation_row,
     gzip_members,
     simplified_annotation_row,
 )
@@ -19,19 +23,27 @@ def test_annotation_parser_detects_simplified_and_counts_valid_rows():
     assert parsed.entry_count == 1
 
 
+def test_annotation_parser_closes_input_when_stream_initialization_fails(monkeypatch, tmp_path):
+    data = annotation_bytes(simplified_annotation_row())
+    path = tmp_path / "sample.tsv"
+    path.write_bytes(data)
+    handles = []
+
+    def invalid_stream(raw, **kwargs):
+        handles.append(raw)
+        raise EOFError("stream initialization failed")
+
+    monkeypatch.setattr(parser, "io", SimpleNamespace(TextIOWrapper=invalid_stream))
+    with pytest.raises(AnnotationValidationError, match="invalid UTF-8 text or gzip stream"):
+        parse_annotation(path)
+    assert handles[0].closed
+
+
 @pytest.mark.parametrize("column_count", [32, 42, 55])
 def test_annotation_parser_accepts_full_clinvar_with_at_least_32_columns(column_count):
-    header = [
-        "AlleleID",
-        "Type",
-        "Name",
-        "Chromosome",
-        "Start",
-        "Stop",
-        "ReferenceAlleleVCF",
-        "AlternateAlleleVCF",
-    ] + [f"col{i}" for i in range(8, column_count)]
-    row = ["1", "SNV", "name", "1", "2", "2", "A", "C"] + ["."] * (column_count - 8)
+    extra_count = column_count - len(FULL_ANNOTATION_HEADER)
+    header = FULL_ANNOTATION_HEADER + [f"col{i}" for i in range(extra_count)]
+    row = full_annotation_row() + ["."] * extra_count
     data = ("\t".join(header) + "\n" + "\t".join(row) + "\n").encode()
     assert parse_annotation(data).column_format == "full"
 
@@ -67,6 +79,19 @@ def test_annotation_parser_rejects_header_missing_required_names():
     header = ["AlleleID"] + [f"c{i}" for i in range(11)]
     with pytest.raises(AnnotationValidationError, match="missing required columns"):
         parse_annotation(("\t".join(header) + "\n").encode())
+
+
+@pytest.mark.parametrize("column", ["GeneSymbol", "ClinicalSignificance"])
+def test_annotation_upload_requires_clinical_columns(column):
+    data = annotation_bytes(simplified_annotation_row()).replace(column.encode(), b"Unused", 1)
+    with pytest.raises(AnnotationValidationError, match=column):
+        parse_annotation(data)
+
+
+def test_annotation_upload_requires_a_coordinate_column():
+    data = annotation_bytes(simplified_annotation_row()).replace(b"PositionVCF", b"Unused", 1)
+    with pytest.raises(AnnotationValidationError, match="header requires PositionVCF or Start"):
+        parse_annotation(data)
 
 
 def test_annotation_parser_skips_blank_rows_and_counts_nonempty_rows():

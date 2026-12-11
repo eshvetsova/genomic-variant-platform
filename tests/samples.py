@@ -2,19 +2,19 @@ import gzip
 
 VCF_HEADER = b"##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
 SIMPLIFIED_ANNOTATION_HEADER = (
-    "AlleleID\tType\tName\tGeneID\tGeneSymbol\tClinicalSignificance\t"
-    "ReviewStatus\tChromosome\tStart\tStop\tReferenceAlleleVCF\tAlternateAlleleVCF"
+    "AlleleID\tType\tName\tAssembly\tGeneSymbol\tClinicalSignificance\t"
+    "ReviewStatus\tChromosome\tPositionVCF\tStop\tReferenceAlleleVCF\tAlternateAlleleVCF"
 )
 FULL_ANNOTATION_HEADER = [
     "AlleleID",
     "Type",
     "Name",
-    "GeneID",
+    "Assembly",
     "GeneSymbol",
     "ClinicalSignificance",
     "ReviewStatus",
     "Chromosome",
-    "Start",
+    "PositionVCF",
     "Stop",
     "ReferenceAlleleVCF",
     "AlternateAlleleVCF",
@@ -34,8 +34,11 @@ def vcf_record(
     return f"{chrom}\t{pos}\t.\t{ref}\t{alt}\t{qual}\t{filter}\t{info}\n".encode()
 
 
-def vcf_bytes(*records: bytes) -> bytes:
-    return VCF_HEADER + b"".join(records)
+def vcf_bytes(*records: bytes, assembly: str | None = None) -> bytes:
+    header = VCF_HEADER
+    if assembly is not None:
+        header = header.replace(b"#CHROM", f"##reference={assembly}\n#CHROM".encode(), 1)
+    return header + b"".join(records)
 
 
 def gzip_members(data: bytes, chunk_size: int = 40) -> bytes:
@@ -53,7 +56,7 @@ def simplified_annotation_row(allele_id: str = "1") -> list[str]:
         allele_id,
         "single nucleotide variant",
         "Example variant",
-        "1",
+        "GRCh38",
         "GENE1",
         "Pathogenic",
         "criteria provided",

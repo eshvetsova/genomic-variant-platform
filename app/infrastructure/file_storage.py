@@ -4,15 +4,23 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Protocol
 
+from botocore.exceptions import ClientError
+
 from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
+
+
+class StoredObjectNotFoundError(FileNotFoundError):
+    """A file record points to an object unavailable in the configured storage."""
 
 
 class FileStorage(Protocol):
     async def put(self, key: str, content: bytes) -> None: ...
 
     async def put_file(self, key: str, path: Path) -> None: ...
+
+    async def download_file(self, key: str, path: Path) -> None: ...
 
     async def delete(self, key: str) -> None: ...
 
@@ -48,6 +56,18 @@ class S3FileStorage:
 
         await asyncio.to_thread(upload)
 
+    async def download_file(self, key: str, path: Path) -> None:
+        def download() -> None:
+            with path.open("wb") as target:
+                self.client.download_fileobj(self.bucket, key, target)
+
+        try:
+            await asyncio.to_thread(download)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] in {"404", "NotFound", "NoSuchKey", "NoSuchBucket"}:
+                raise StoredObjectNotFoundError(key) from exc
+            raise
+
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)
 
@@ -81,6 +101,13 @@ class InMemoryFileStorage:
 
     async def put_file(self, key: str, path: Path) -> None:
         self.files[key] = await asyncio.to_thread(path.read_bytes)
+
+    async def download_file(self, key: str, path: Path) -> None:
+        try:
+            content = self.files[key]
+        except KeyError as exc:
+            raise StoredObjectNotFoundError(key) from exc
+        await asyncio.to_thread(path.write_bytes, content)
 
     async def delete(self, key: str) -> None:
         self.files.pop(key, None)
