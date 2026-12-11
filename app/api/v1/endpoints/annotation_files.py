@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
 
 from app.api.dependencies import get_annotation_service
 from app.api.errors import COMMON_ERROR_RESPONSES
@@ -21,6 +21,7 @@ async def upload_annotation_file(
     request: Request,
     response: Response,
     file: UploadFile = File(...),
+    assembly: str | None = Form(default=None),
     service: AnnotationService = Depends(get_annotation_service),
 ) -> AnnotationFileRead:
     settings = request.app.state.settings
@@ -30,7 +31,7 @@ async def upload_annotation_file(
             yield chunk
 
     item = await service.upload_file(
-        project_id, file.filename or "", chunks(), settings.MAX_UPLOAD_BYTES
+        project_id, file.filename or "", chunks(), settings.MAX_UPLOAD_BYTES, assembly=assembly
     )
     response.headers["Location"] = str(
         request.url_for(

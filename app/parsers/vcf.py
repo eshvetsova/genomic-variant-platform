@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.domain.assembly import normalize_assembly, resolve_assembly
 from app.domain.errors import InvalidInputError, PayloadTooLargeError
 
 DEFAULT_MAX_UPLOAD_BYTES = 104_857_600
@@ -241,6 +242,30 @@ def _iter_vcf_events(
         seen_alleles.close()
     if header is None:
         raise VCFValidationError("VCF is missing the #CHROM column header", 1)
+
+
+def read_vcf_assembly(
+    path: Path, *, compressed: bool, max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
+) -> str | None:
+    opener = gzip.open if compressed else open
+    assembly = None
+    remaining = max_bytes
+    try:
+        with opener(path, "rb") as stream:
+            while raw_line := stream.readline(remaining + 1):
+                remaining -= len(raw_line)
+                if remaining < 0:
+                    raise PayloadTooLargeError(f"decompressed file exceeds {max_bytes} bytes")
+                line = raw_line.decode("utf-8-sig")
+                if not line.startswith("##"):
+                    break
+                key, _, value = line.partition("=")
+                if key in {"##reference", "##assembly"}:
+                    declared = normalize_assembly(value.strip().strip('"'))
+                    assembly = resolve_assembly(assembly, declared)
+    except (UnicodeDecodeError, gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        raise VCFValidationError("invalid UTF-8 VCF data or gzip stream", 1) from exc
+    return assembly
 
 
 def parse_vcf_stream(

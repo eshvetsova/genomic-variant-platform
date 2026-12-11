@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import threading
 
 import boto3
@@ -12,6 +13,8 @@ from app.infrastructure.file_storage import (
     DeleteAfterCommitStorage,
     InMemoryFileStorage,
     S3FileStorage,
+    StoredObjectNotFoundError,
+    upload_file_record,
     upload_record,
 )
 from app.infrastructure.s3 import create_s3_client, ensure_local_bucket
@@ -153,6 +156,43 @@ async def test_upload_cleanup_failure_is_logged(caplog, anyio_backend):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_file_upload_recovers_from_commit_failure(tmp_path, caplog, cleanup_fails):
+    class Session:
+        rolled_back = False
+
+        async def flush(self):
+            pass
+
+        async def commit(self):
+            raise RuntimeError("commit failed")
+
+        async def rollback(self):
+            self.rolled_back = True
+
+    class Storage(InMemoryFileStorage):
+        async def delete(self, key):
+            if cleanup_fails:
+                raise OSError("delete failed")
+            await super().delete(key)
+
+    async def stage_rows():
+        pass
+
+    path = tmp_path / "source.vcf"
+    path.write_bytes(b"contents")
+    storage = Storage()
+    session = Session()
+    with caplog.at_level(logging.ERROR, logger="app.infrastructure.file_storage"):
+        with pytest.raises(RuntimeError, match="commit failed"):
+            await upload_file_record(session, storage, "upload", path, stage_rows)
+
+    assert session.rolled_back
+    assert ("upload" in storage.files) is cleanup_fails
+    assert ("Failed to remove uploaded object" in caplog.text) is cleanup_fails
+
+
+@pytest.mark.anyio
 async def test_delete_record_commit_failure_keeps_s3_object(anyio_backend):
     class Session:
         async def delete(self, _record):
@@ -204,6 +244,37 @@ async def test_s3_storage_uses_moto_and_runs_boto_calls_in_worker_thread(anyio_b
 
 
 @pytest.mark.anyio
+async def test_s3_storage_downloads_to_a_local_file(tmp_path, anyio_backend):
+    with mock_aws():
+        client = boto3.client(
+            "s3", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test"
+        )
+        client.create_bucket(Bucket="unit-storage")
+        storage = S3FileStorage(Settings(S3_BUCKET_NAME="unit-storage"), client=client)
+        source = tmp_path / "source.tsv.gz"
+        source.write_bytes(b"\x1f\x8b\x00\xff")
+        target = tmp_path / "local.tsv.gz"
+        await storage.put_file("annotations/test.tsv.gz", source)
+
+        await storage.download_file("annotations/test.tsv.gz", target)
+
+        assert target.read_bytes() == source.read_bytes()
+        with pytest.raises(StoredObjectNotFoundError, match="annotations/missing.tsv"):
+            await storage.download_file("annotations/missing.tsv", target)
+
+
+@pytest.mark.anyio
+async def test_s3_download_preserves_access_denied_error(tmp_path, anyio_backend):
+    class DeniedClient:
+        def download_fileobj(self, bucket, key, target):
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "HeadObject")
+
+    storage = S3FileStorage(Settings(S3_BUCKET_NAME="unit-storage"), client=DeniedClient())
+    with pytest.raises(ClientError, match="AccessDenied"):
+        await storage.download_file("annotations/private.tsv", tmp_path / "private.tsv")
+
+
+@pytest.mark.anyio
 async def test_s3_storage_creates_client_lazily_under_moto(anyio_backend):
     with mock_aws():
         settings = Settings(
@@ -240,6 +311,23 @@ async def test_s3_delete_many_aggregates_batch_errors(anyio_backend):
     with pytest.raises(RuntimeError, match="delete batches failed"):
         await storage.delete_many([f"key-{index}" for index in range(1001)])
     assert storage.client.calls == 2
+
+
+@pytest.mark.anyio
+async def test_s3_delete_many_skips_empty_batch_if_pending_keys_are_removed():
+    keys = [f"key-{index}" for index in range(1001)]
+    batches = []
+
+    class Client:
+        def delete_objects(self, *, Bucket, Delete):
+            batches.append(Delete["Objects"])
+            del keys[1000:]
+            return {}
+
+    storage = S3FileStorage(Settings(S3_BUCKET_NAME="bucket"), client=Client())
+    await storage.delete_many(keys)
+
+    assert [len(batch) for batch in batches] == [1000]
 
 
 def test_s3_client_configuration_and_bucket_initializer_with_moto():

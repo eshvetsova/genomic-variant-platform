@@ -1,9 +1,11 @@
 import gzip
+from types import SimpleNamespace
 
 import pytest
 
-from app.domain.errors import PayloadTooLargeError
-from app.parsers.vcf import VCFValidationError, parse_vcf
+from app.domain.errors import InvalidInputError, PayloadTooLargeError
+from app.parsers import vcf as parser
+from app.parsers.vcf import VCFValidationError, parse_vcf, read_vcf_assembly
 from tests.samples import VCF_HEADER, gzip_members, vcf_bytes, vcf_record
 
 BASE_RECORD = vcf_record(
@@ -17,6 +19,93 @@ BASE_RECORD = vcf_record(
 def change_base_record(old: bytes, new: bytes) -> bytes:
     assert old in BASE_RECORD
     return vcf_bytes(BASE_RECORD.replace(old, new, 1))
+
+
+def test_read_vcf_assembly_normalizes_a_compressed_header(tmp_path):
+    path = tmp_path / "sample.vcf.gz"
+    path.write_bytes(gzip.compress(vcf_bytes(BASE_RECORD, assembly="hg38")))
+    assert read_vcf_assembly(path, compressed=True) == "GRCh38"
+
+
+def test_read_vcf_assembly_rejects_conflicting_header_declarations(tmp_path):
+    path = tmp_path / "sample.vcf"
+    path.write_bytes(
+        vcf_bytes(BASE_RECORD, assembly="GRCh38").replace(
+            b"#CHROM", b"##assembly=GRCh37\n#CHROM", 1
+        )
+    )
+    with pytest.raises(InvalidInputError, match="conflicts"):
+        read_vcf_assembly(path, compressed=False)
+
+
+def test_read_vcf_assembly_enforces_decompressed_header_size(tmp_path):
+    path = tmp_path / "sample.vcf.gz"
+    header = VCF_HEADER.replace(b"#CHROM", b"##comment=" + b"x" * 1024 + b"\n#CHROM")
+    path.write_bytes(gzip.compress(header))
+    with pytest.raises(PayloadTooLargeError, match="decompressed file exceeds"):
+        read_vcf_assembly(path, compressed=True, max_bytes=200)
+
+
+@pytest.mark.parametrize(("data", "compressed"), [(b"not gzip", True), (b"\xff", False)])
+def test_read_vcf_assembly_reports_invalid_stream(tmp_path, data, compressed):
+    path = tmp_path / "broken.vcf"
+    path.write_bytes(data)
+
+    with pytest.raises(VCFValidationError, match="invalid UTF-8 VCF data or gzip stream"):
+        read_vcf_assembly(path, compressed=compressed)
+
+
+def test_read_vcf_assembly_returns_none_when_metadata_has_no_recognized_assembly(tmp_path):
+    path = tmp_path / "header.vcf"
+    path.write_bytes(b"##fileformat=VCFv4.2\n##reference=file:///reference.fa\n")
+
+    assert read_vcf_assembly(path, compressed=False) is None
+
+
+def test_vcf_parser_closes_input_when_stream_initialization_fails(monkeypatch, tmp_path):
+    path = tmp_path / "sample.vcf"
+    path.write_bytes(VCF_HEADER)
+    handles = []
+
+    def invalid_stream(raw, **kwargs):
+        handles.append(raw)
+        raise EOFError("stream initialization failed")
+
+    monkeypatch.setattr(parser, "io", SimpleNamespace(TextIOWrapper=invalid_stream))
+    with pytest.raises(VCFValidationError, match="invalid UTF-8 VCF data or gzip stream"):
+        parse_vcf(path, compressed=False)
+    assert handles[0].closed
+
+
+@pytest.mark.parametrize(
+    "contents", [b"", b"##fileformat=VCFv4.2\n", b"##fileformat=VCFv4.2\n" + BASE_RECORD]
+)
+def test_vcf_parser_requires_column_header(contents):
+    with pytest.raises(VCFValidationError, match=r"missing (?:the )?#CHROM column header"):
+        parse_vcf(contents, compressed=False)
+
+
+def test_vcf_parser_rejects_reference_only_alt_mixed_with_alternate_allele():
+    with pytest.raises(VCFValidationError, match="must be the only alternate allele"):
+        parse_vcf(vcf_bytes(vcf_record(alt=".,C")), compressed=False)
+
+
+@pytest.mark.parametrize("events", [[], [("variant", 1)], [("header", None)]])
+def test_vcf_stream_rejects_invalid_initial_parser_event(monkeypatch, events):
+    monkeypatch.setattr(parser, "_iter_vcf_events", lambda *args, **kwargs: iter(events))
+    with pytest.raises(VCFValidationError, match="missing the #CHROM column header"):
+        parser.parse_vcf_stream(VCF_HEADER, compressed=False)
+
+
+def test_vcf_stream_exposes_only_variant_events(monkeypatch):
+    monkeypatch.setattr(
+        parser,
+        "_iter_vcf_events",
+        lambda *args, **kwargs: iter([("header", 0), ("header", 1)]),
+    )
+    sample_count, variants = parser.parse_vcf_stream(VCF_HEADER, compressed=False)
+    assert sample_count == 0
+    assert list(variants) == []
 
 
 def test_parser_expands_records_and_normalizes_variant_fields():
