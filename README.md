@@ -6,7 +6,7 @@ A FastAPI REST API for uploading, filtering, annotating, and summarizing VCF fil
 
 - FastAPI and Python 3.15+
 - Poetry
-- PostgreSQL (local, AWS RDS, or Docker Compose)
+- PostgreSQL 15+ (local, AWS RDS, or Docker Compose)
 - S3-compatible object storage (Moto locally or AWS S3)
 - AWS ECS Fargate
 
@@ -24,7 +24,7 @@ The Compose stack starts PostgreSQL and Moto, runs the one-off `s3-init` step to
 
 ### Run the API with local PostgreSQL
 
-Install PostgreSQL locally (or use an existing PostgreSQL server) and create an empty database for the app. Then install the Python dependencies, configure the connection URL, start Moto, apply Alembic migrations, and start the API:
+Install PostgreSQL 15+ locally (or use an existing PostgreSQL 15+ server) and create an empty database for the app. Then install the Python dependencies, configure the connection URL, start Moto, apply Alembic migrations, and start the API:
 
 ```bash
 poetry install --with dev
@@ -160,6 +160,8 @@ with separate counts for missing and out-of-range values.
 
 The top 10 genes are ranked by distinct variant count, with alphabetical
 tie-breaking. Each clinical significance label also counts distinct variants.
+Missing genes and significance labels are returned as `null` on annotations and
+omitted from their respective summary counts.
 A variant can count toward multiple genes or significance labels. Before
 annotation completes, the response includes the numeric summary, empty
 annotation summaries, and the `X-Annotation-Warning` header.
@@ -170,7 +172,8 @@ least one annotation labeled `Pathogenic`, `Likely_pathogenic`, or
 `Pathogenic/Likely_pathogenic`, matched case-insensitively with spaces and
 underscores treated equivalently. Each
 qualifying variant appears once, with only its matching annotations. The report
-returns all matches in variant ID order. Before annotation completes, it returns
+pages matches in variant ID order with `limit` (1–1000, default 50) and
+`offset` (default 0). Before annotation completes, it returns
 `200 OK` with an empty array and the `X-Annotation-Warning` header.
 
 Upload routes return `201 Created` with a `Location` header pointing to the uploaded resource's GET route. VCF detail responses page variants with `limit` (1–1000, default 100) and `offset` (default 0). Upload bodies above `MAX_UPLOAD_BYTES` are rejected with `413 Payload Too Large`; invalid inputs return `422`.

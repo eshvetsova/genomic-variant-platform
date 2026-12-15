@@ -28,8 +28,8 @@ class VariantAnnotationRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     annotation_file_id: UUID
-    gene: str
-    clinical_significance: str
+    gene: str | None
+    clinical_significance: str | None
     coordinate_source: CoordinateSource
 
 

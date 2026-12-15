@@ -3,6 +3,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field, FiniteFloat, model_validator
 
+MAX_PAGE_SIZE = 1000
+
 
 class CoordinateSource(StrEnum):
     POSITION_VCF = "position_vcf"
@@ -17,7 +19,7 @@ class VariantQuery(BaseModel):
     chrom: str | None = Field(default=None, min_length=1)
     gene: str | None = Field(default=None, min_length=1)
     significance: str | None = Field(default=None, min_length=1)
-    limit: int = Field(default=50, ge=1, le=2**63 - 1)
+    limit: int = Field(default=50, ge=1, le=MAX_PAGE_SIZE)
     offset: int = Field(default=0, ge=0, le=2**63 - 1)
 
     @model_validator(mode="after")
@@ -34,6 +36,8 @@ class VariantQuery(BaseModel):
 class HighRiskVariantQuery(BaseModel):
     min_qual: FiniteFloat = 100.0
     min_af: FiniteFloat = Field(default=0.1, ge=0, le=1)
+    limit: int = Field(default=50, ge=1, le=MAX_PAGE_SIZE)
+    offset: int = Field(default=0, ge=0, le=2**63 - 1)
 
 
 @dataclass(frozen=True)

@@ -40,6 +40,7 @@ class VariantAnnotation(Base):
             "gene",
             "clinical_significance",
             name="uq_annotations_classification",
+            postgresql_nulls_not_distinct=True,
         ),
     )
 
@@ -52,7 +53,7 @@ class VariantAnnotation(Base):
         ForeignKey("annotation_files.annotation_file_id", ondelete="CASCADE"),
         nullable=False,
     )
-    gene: Mapped[str] = mapped_column(String, nullable=False)
-    clinical_significance: Mapped[str] = mapped_column(String, nullable=False)
+    gene: Mapped[str | None] = mapped_column(String, nullable=True)
+    clinical_significance: Mapped[str | None] = mapped_column(String, nullable=True)
     assembly: Mapped[str | None] = mapped_column(String(16))
     coordinate_source: Mapped[str | None] = mapped_column(String(16))

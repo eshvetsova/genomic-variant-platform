@@ -1,11 +1,13 @@
 import asyncio
-import sqlite3
+import logging
 import tempfile
 from pathlib import Path
+from time import perf_counter
 from uuid import UUID
 
 from app.domain.analysis import CoordinateSource, HighRiskVariantQuery, VariantQuery, VcfSummary
 from app.domain.assembly import resolve_assembly, validate_assembly
+from app.domain.clinvar import ClinVarIndex
 from app.domain.errors import InvalidInputError, NotFoundError
 from app.infrastructure.file_storage import FileStorage, StoredObjectNotFoundError
 from app.models.vcf import VcfFile
@@ -13,10 +15,11 @@ from app.parsers.clinvar import (
     ClinVarReadStats,
     IncompatibleClinVarFile,
     iter_clinvar_records,
-    normalize_chromosome,
 )
 from app.parsers.vcf import DEFAULT_MAX_UPLOAD_BYTES, read_vcf_assembly
 from app.repositories.analysis import AnalysisRepository, AnnotatedVariant
+
+logger = logging.getLogger(__name__)
 
 START_FALLBACK_WARNING = (
     "PositionVCF was not found. Using Start for single-base substitutions only."
@@ -24,36 +27,21 @@ START_FALLBACK_WARNING = (
 
 
 def _build_index(
-    path: Path, db_path: Path, compressed: bool, assembly: str, file_assembly: str | None
-) -> tuple[bool, ClinVarReadStats]:
-    index = sqlite3.connect(db_path)
+    path: Path, compressed: bool, assembly: str, file_assembly: str | None
+) -> tuple[ClinVarIndex, ClinVarReadStats]:
     stats = ClinVarReadStats()
-    try:
-        index.execute(
-            "CREATE TABLE clinvar (chrom TEXT, pos INTEGER, ref TEXT, alt TEXT, gene TEXT, "
-            "significance TEXT, PRIMARY KEY (chrom, pos, ref, alt, gene, significance))"
-        )
-        batch = []
-        for item in iter_clinvar_records(
-            path,
-            compressed=compressed,
-            file_assembly=file_assembly,
-            target_assembly=assembly,
-            stats=stats,
-        ):
-            batch.append(
-                (item.chrom, item.pos, item.ref, item.alt, item.gene, item.clinical_significance)
-            )
-            if len(batch) >= 2000:
-                index.executemany("INSERT OR IGNORE INTO clinvar VALUES (?, ?, ?, ?, ?, ?)", batch)
-                batch.clear()
-        if batch:
-            index.executemany("INSERT OR IGNORE INTO clinvar VALUES (?, ?, ?, ?, ?, ?)", batch)
-        index.commit()
-        has_records = bool(index.execute("SELECT EXISTS (SELECT 1 FROM clinvar)").fetchone()[0])
-        return has_records, stats
-    finally:
-        index.close()
+    records = iter_clinvar_records(
+        path,
+        compressed=compressed,
+        file_assembly=file_assembly,
+        target_assembly=assembly,
+        stats=stats,
+    )
+    index = ClinVarIndex(
+        ((row.chrom, row.pos, row.ref, row.alt), (row.gene, row.clinical_significance))
+        for row in records
+    )
+    return index, stats
 
 
 class AnalysisService:
@@ -103,6 +91,7 @@ class AnalysisService:
         assembly: str | None = None,
         annotation_file_ids: list[UUID] | None = None,
     ) -> dict:
+        started = perf_counter()
         explicit_assembly = validate_assembly(assembly)
         vcf = await self.repository.get_vcf_for_update(vcf_id)
         if vcf is None:
@@ -119,6 +108,8 @@ class AnalysisService:
             ]
 
         matched_count = 0
+        entries_loaded = 0
+        annotations_written = 0
         skipped_files: dict[UUID, str] = {}
         warnings: dict[UUID, dict[str, str | int]] = {}
         with tempfile.TemporaryDirectory(prefix="genomic-annotation-") as directory:
@@ -146,6 +137,7 @@ class AnalysisService:
                     "VCF reference assembly is unknown. Supply the assembly query parameter."
                 )
             if not annotation_files:
+                logger.warning("No ClinVar files selected vcf_id=%s", vcf_id)
                 raise InvalidInputError(
                     f"Upload ClinVar records for {resolved_assembly} to this project."
                 )
@@ -154,7 +146,6 @@ class AnalysisService:
                 source_id = annotation_file.annotation_file_id
                 with tempfile.TemporaryDirectory(dir=base) as source_directory:
                     path = Path(source_directory) / "clinvar.tsv"
-                    database_path = Path(source_directory) / "clinvar.db"
                     try:
                         await self.storage.download_file(annotation_file.s3_key, path)
                     except StoredObjectNotFoundError:
@@ -164,10 +155,9 @@ class AnalysisService:
                         continue
                     compressed = annotation_file.filename.lower().endswith(".gz")
                     try:
-                        compatible, stats = await asyncio.to_thread(
+                        index, stats = await asyncio.to_thread(
                             _build_index,
                             path,
-                            database_path,
                             compressed,
                             resolved_assembly,
                             annotation_file.assembly,
@@ -175,7 +165,8 @@ class AnalysisService:
                     except IncompatibleClinVarFile as exc:
                         skipped_files[source_id] = str(exc)
                         continue
-                    if not compatible:
+                    entry_count = len(index)
+                    if not entry_count:
                         reason = f"No usable records for {resolved_assembly}"
                         if stats.coordinate_source == CoordinateSource.START:
                             reason += (
@@ -183,16 +174,25 @@ class AnalysisService:
                                 f"Skipped non-SNV rows: {stats.skipped_non_snv_rows}"
                             )
                         skipped_files[source_id] = reason
+                        del index
                         continue
                     if stats.coordinate_source == CoordinateSource.START:
                         warnings[source_id] = {
                             "message": START_FALLBACK_WARNING,
                             "skipped_non_snv_rows": stats.skipped_non_snv_rows,
                         }
-                    matched_count += await self._annotate_file(
-                        vcf_id, source_id, resolved_assembly, stats.coordinate_source, database_path
+                    entries_loaded += entry_count
+                    matched, written = await self._annotate_file(
+                        vcf_id, source_id, resolved_assembly, stats.coordinate_source, index
                     )
+                    matched_count += matched
+                    annotations_written += written
+                    del index
 
+        for source_id, reason in skipped_files.items():
+            logger.warning(
+                "ClinVar file skipped vcf_id=%s file_id=%s reason=%s", vcf_id, source_id, reason
+            )
         if len(skipped_files) == len(annotation_files):
             reasons = ", ".join(
                 f"{file_id} ({reason})" for file_id, reason in skipped_files.items()
@@ -203,6 +203,16 @@ class AnalysisService:
             )
         vcf.assembly = resolved_assembly
         await self.repository.complete_annotation(vcf)
+        logger.info(
+            "Annotation finished vcf_id=%s files=%d entries=%d matched=%d "
+            "annotations=%d duration_ms=%.0f",
+            vcf_id,
+            len(annotation_files) - len(skipped_files),
+            entries_loaded,
+            matched_count,
+            annotations_written,
+            (perf_counter() - started) * 1000,
+        )
         return {
             "vcf_id": vcf_id,
             "matched_count": matched_count,
@@ -216,39 +226,33 @@ class AnalysisService:
         source_id: UUID,
         assembly: str,
         coordinate_source: CoordinateSource,
-        database_path: Path,
-    ) -> int:
+        index: ClinVarIndex,
+    ) -> tuple[int, int]:
         await self.repository.clear_annotations(vcf_id, source_id)
-        index = sqlite3.connect(database_path)
         matched_count = 0
+        annotation_count = 0
         rows = []
-        try:
-            async for variant in self.repository.iter_variants(vcf_id):
-                if variant.alt is None:
-                    continue
-                matches = index.execute(
-                    "SELECT gene, significance FROM clinvar "
-                    "WHERE chrom=? AND pos=? AND ref=? AND alt=? ORDER BY gene, significance",
-                    (normalize_chromosome(variant.chrom), variant.pos, variant.ref, variant.alt),
-                ).fetchall()
-                if matches:
-                    matched_count += 1
-                for gene, significance in matches:
-                    rows.append(
-                        {
-                            "variant_id": variant.variant_id,
-                            "annotation_file_id": source_id,
-                            "gene": gene,
-                            "clinical_significance": significance,
-                            "assembly": assembly,
-                            "coordinate_source": coordinate_source.value,
-                        }
-                    )
-                    if len(rows) >= 1000:
-                        await self.repository.save_annotations(rows)
-                        rows.clear()
-            if rows:
-                await self.repository.save_annotations(rows)
-            return matched_count
-        finally:
-            index.close()
+        async for variant in self.repository.iter_variants(vcf_id):
+            if variant.alt is None:
+                continue
+            matches = index.lookup(variant.chrom, variant.pos, variant.ref, variant.alt)
+            if matches:
+                matched_count += 1
+            for gene, significance in matches:
+                annotation_count += 1
+                rows.append(
+                    {
+                        "variant_id": variant.variant_id,
+                        "annotation_file_id": source_id,
+                        "gene": gene,
+                        "clinical_significance": significance,
+                        "assembly": assembly,
+                        "coordinate_source": coordinate_source.value,
+                    }
+                )
+                if len(rows) >= 1000:
+                    await self.repository.save_annotations(rows)
+                    rows.clear()
+        if rows:
+            await self.repository.save_annotations(rows)
+        return matched_count, annotation_count

@@ -102,7 +102,8 @@ def parse_annotation(
         raise AnnotationValidationError("header requires PositionVCF or Start", 1)
 
     required_indexes = [
-        normalized_header.index(name) for name in REQUIRED_COLUMNS | {position_column}
+        normalized_header.index(name)
+        for name in (REQUIRED_COLUMNS | {position_column}) - {"GeneSymbol", "ClinicalSignificance"}
     ]
     entry_count = 0
     for line_number, row in enumerate(rows, start=2):

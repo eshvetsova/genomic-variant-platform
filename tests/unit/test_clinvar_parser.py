@@ -23,7 +23,8 @@ def test_clinvar_skips_invalid_rows_and_prefers_vcf_coordinates(tmp_path):
     source.write_bytes(gzip.compress(tsv.encode("utf-8-sig")))
 
     assert list(iter_clinvar_records(source, compressed=True)) == [
-        ClinVarRecord("X", 120, "A", "C", "GENE1", "Pathogenic", "GRCh38")
+        ClinVarRecord("1", 120, "A", "C", None, "Pathogenic", "GRCh38"),
+        ClinVarRecord("X", 120, "A", "C", "GENE1", "Pathogenic", "GRCh38"),
     ]
 
 

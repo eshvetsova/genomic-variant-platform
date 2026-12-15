@@ -167,3 +167,69 @@ async def test_annotation_batches_compressed_matches_and_updates_on_rerun(postgr
     )
     assert filtered.status_code == 200
     assert [row["pos"] for row in filtered.json()] == [2000]
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_annotation_matches_multiallelic_vcf_and_persists_missing_metadata(
+    postgres_client, caplog
+):
+    project = await postgres_client.post(
+        "/api/v1/projects/",
+        json={"name": "Missing ClinVar metadata", "lead_scientist": "Dr. Integration"},
+    )
+    assert project.status_code == 201
+    project_url = f"/api/v1/projects/{project.json()['project_id']}"
+    vcf = vcf_bytes(vcf_record(100, ref="a", alt="c,G"), assembly="GRCh38")
+    upload = await postgres_client.post(f"{project_url}/vcf/", files={"file": ("sample.vcf", vcf)})
+    assert upload.status_code == 201, upload.text
+    url = f"/api/v1/analysis/{upload.json()['vcf_file_id']}"
+
+    assert (await postgres_client.post(f"{url}/annotate")).status_code == 422
+    assert "No ClinVar files selected" in caplog.text
+
+    no_gene = simplified_annotation_row()
+    no_gene[4] = ""
+    no_significance = simplified_annotation_row("2")
+    no_significance[5] = "NA"
+    no_significance[11] = "c"
+    incompatible = simplified_annotation_row("3")
+    incompatible[3] = "GRCh37"
+    for filename, rows in (
+        ("missing.tsv", (no_gene, no_gene, no_significance)),
+        ("incompatible.tsv", (incompatible,)),
+    ):
+        source = await postgres_client.post(
+            f"{project_url}/annotation/", files={"file": (filename, annotation_bytes(*rows))}
+        )
+        assert source.status_code == 201, source.text
+
+    with caplog.at_level("INFO", logger="app.services.analysis"):
+        result = await postgres_client.post(f"{url}/annotate")
+    assert result.status_code == 200, result.text
+    assert result.json()["matched_count"] == 1
+    assert len(result.json()["skipped_files"]) == 1
+    assert "ClinVar file skipped" in caplog.text
+    assert "files=1 entries=2 matched=1 annotations=2" in caplog.text
+
+    response = await postgres_client.get(f"{url}/variants")
+    assert response.status_code == 200, response.text
+    annotations = {row["alt"].upper(): row["annotations"] for row in response.json()}
+    assert not annotations["G"]
+    assert {(row["gene"], row["clinical_significance"]) for row in annotations["C"]} == {
+        (None, "Pathogenic"),
+        ("GENE1", None),
+    }
+
+    session_factory = postgres_client._transport.app.state.test_session_factory
+    async with session_factory() as session:
+        rows = (await session.scalars(select(VariantAnnotation))).all()
+        assert len(rows) == 2
+        assert {(row.gene, row.clinical_significance) for row in rows} == {
+            (None, "Pathogenic"),
+            ("GENE1", None),
+        }
+    summary = await postgres_client.get(f"{url}/summary")
+    assert summary.status_code == 200, summary.text
+    assert len(summary.json()["top_genes"]) == 1
+    assert len(summary.json()["clinical_significance"]) == 1

@@ -30,7 +30,7 @@ class FakeSession:
         self.rollbacks = 0
         self.executed = []
 
-    async def get(self, model, _identity):
+    async def get(self, model, _identity, *, with_for_update=False):
         return self.project if model is Project else None
 
     async def scalar(self, statement):

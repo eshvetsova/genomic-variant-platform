@@ -2,7 +2,18 @@ from collections.abc import AsyncIterator
 from itertools import pairwise
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, and_, case, delete, distinct, func, select, true
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    and_,
+    case,
+    delete,
+    distinct,
+    func,
+    literal,
+    select,
+    true,
+)
 from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -22,6 +33,10 @@ from app.models.vcf import Variant, VcfFile
 from app.repositories.analysis import AnalysisRepository, AnnotatedVariant, VcfSummaryResult
 
 AF_BUCKET_EDGES = (0.0, 0.01, 0.05, 0.10, 0.50, 1.0)
+
+
+def _normalize_significance(value: ColumnElement[str | None]) -> ColumnElement[str]:
+    return func.regexp_replace(func.lower(func.btrim(value)), "[[:space:]_]+", "_", "g")
 
 
 class SqlAlchemyAnalysisRepository(AnalysisRepository):
@@ -79,7 +94,8 @@ class SqlAlchemyAnalysisRepository(AnalysisRepository):
                 matches = matches.where(VariantAnnotation.gene == filters.gene)
             if filters.significance is not None:
                 matches = matches.where(
-                    VariantAnnotation.clinical_significance == filters.significance
+                    _normalize_significance(VariantAnnotation.clinical_significance)
+                    == _normalize_significance(literal(filters.significance))
                 )
             query = query.where(matches.exists())
 
@@ -90,12 +106,7 @@ class SqlAlchemyAnalysisRepository(AnalysisRepository):
     async def list_high_risk_variants(
         self, vcf_file_id: UUID, filters: HighRiskVariantQuery
     ) -> list[AnnotatedVariant]:
-        normalized_significance = func.regexp_replace(
-            func.lower(func.btrim(VariantAnnotation.clinical_significance)),
-            "[[:space:]_]+",
-            "_",
-            "g",
-        )
+        normalized_significance = _normalize_significance(VariantAnnotation.clinical_significance)
         is_high_risk_label = normalized_significance.in_(
             ("pathogenic", "likely_pathogenic", "pathogenic/likely_pathogenic")
         )
@@ -114,7 +125,8 @@ class SqlAlchemyAnalysisRepository(AnalysisRepository):
             Variant.af >= filters.min_af,
             qualifying_annotation,
         )
-        return await self._load_annotated_variants(query, is_high_risk_label)
+        page = query.order_by(Variant.variant_id).limit(filters.limit).offset(filters.offset)
+        return await self._load_annotated_variants(page, is_high_risk_label)
 
     async def _load_annotated_variants(
         self, query: Select[tuple[Variant]], *annotation_filters: ColumnElement[bool]
@@ -175,6 +187,7 @@ class SqlAlchemyAnalysisRepository(AnalysisRepository):
         variant_count = func.count(distinct(annotations.c.variant_id)).label("variant_count")
         genes = (
             select(annotations.c.gene, variant_count)
+            .where(annotations.c.gene.is_not(None))
             .group_by(annotations.c.gene)
             .order_by(variant_count.desc(), annotations.c.gene)
             .limit(10)
@@ -182,6 +195,7 @@ class SqlAlchemyAnalysisRepository(AnalysisRepository):
         )
         significance = (
             select(annotations.c.significance, variant_count)
+            .where(annotations.c.significance.is_not(None))
             .group_by(annotations.c.significance)
             .subquery()
         )

@@ -7,8 +7,10 @@ from pathlib import Path
 
 from app.domain.analysis import CoordinateSource
 from app.domain.assembly import normalize_assembly
+from app.domain.clinvar import match_key
 from app.domain.errors import InvalidInputError
 
+MISSING_VALUES = frozenset({"", "-", "na", "."})
 DNA_BASES = frozenset("ACGT")
 
 
@@ -22,8 +24,8 @@ class ClinVarRecord:
     pos: int
     ref: str
     alt: str
-    gene: str
-    clinical_significance: str
+    gene: str | None
+    clinical_significance: str | None
     assembly: str | None = None
 
 
@@ -31,11 +33,6 @@ class ClinVarRecord:
 class ClinVarReadStats:
     coordinate_source: CoordinateSource = CoordinateSource.POSITION_VCF
     skipped_non_snv_rows: int = 0
-
-
-def normalize_chromosome(chromosome: str) -> str:
-    value = chromosome.strip()
-    return value[3:] if value[:3].lower() == "chr" else value
 
 
 def iter_clinvar_records(
@@ -46,7 +43,7 @@ def iter_clinvar_records(
     target_assembly: str | None = None,
     stats: ClinVarReadStats | None = None,
 ) -> Iterator[ClinVarRecord]:
-    """Yield valid ClinVar rows; rows missing any matching or result field are skipped."""
+    """Yield valid ClinVar rows; skip rows missing matching fields."""
     if stats is None:
         stats = ClinVarReadStats()
     opener = gzip.open if compressed else open
@@ -65,14 +62,13 @@ def iter_clinvar_records(
                 else CoordinateSource.POSITION_VCF
             )
             stats.skipped_non_snv_rows = 0
-            required = (
+            key_columns = (
                 "Chromosome",
-                "GeneSymbol",
-                "ClinicalSignificance",
                 "ReferenceAlleleVCF",
                 "AlternateAlleleVCF",
                 position_column,
             )
+            required = (*key_columns, "GeneSymbol", "ClinicalSignificance")
             missing = [name for name in required if name not in indexes]
             if missing:
                 message = f"ClinVar header is missing required columns: {', '.join(missing)}"
@@ -86,7 +82,7 @@ def iter_clinvar_records(
                         f"Line {line_number}: expected {len(columns)} columns, found {len(row)}"
                     )
                 values = {name: row[index].strip() for name, index in indexes.items()}
-                if any(values[name] in {"", "-", "na", "NA", "."} for name in required):
+                if any(values[name].casefold() in MISSING_VALUES for name in key_columns):
                     continue
                 assembly = (
                     file_assembly
@@ -101,23 +97,27 @@ def iter_clinvar_records(
                 pos = int(position)
                 if not 1 <= pos <= 2**63 - 1:
                     continue
-                ref, alt = values["ReferenceAlleleVCF"], values["AlternateAlleleVCF"]
+                chrom, pos, ref, alt = match_key(
+                    values["Chromosome"],
+                    pos,
+                    values["ReferenceAlleleVCF"],
+                    values["AlternateAlleleVCF"],
+                )
                 if stats.coordinate_source == CoordinateSource.START:
-                    ref_base, alt_base = ref.upper(), alt.upper()
-                    if (
-                        ref_base not in DNA_BASES
-                        or alt_base not in DNA_BASES
-                        or ref_base == alt_base
-                    ):
+                    if ref not in DNA_BASES or alt not in DNA_BASES or ref == alt:
                         stats.skipped_non_snv_rows += 1
                         continue
+                gene = values["GeneSymbol"]
+                significance = values["ClinicalSignificance"]
                 yield ClinVarRecord(
-                    chrom=normalize_chromosome(values["Chromosome"]),
+                    chrom=chrom,
                     pos=pos,
                     ref=ref,
                     alt=alt,
-                    gene=values["GeneSymbol"],
-                    clinical_significance=values["ClinicalSignificance"],
+                    gene=None if gene.casefold() in MISSING_VALUES else gene,
+                    clinical_significance=(
+                        None if significance.casefold() in MISSING_VALUES else significance
+                    ),
                     assembly=assembly,
                 )
     except StopIteration as exc:

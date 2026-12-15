@@ -80,11 +80,23 @@ async def test_high_risk_variants_filter_and_warn_until_annotation_completes(pos
     default = await postgres_client.get(report_url)
     assert default.status_code == 200, default.text
     assert warning not in default.headers
-    assert [row["pos"] for row in default.json()] == [100, 101, *range(108, 159)]
+    assert [row["pos"] for row in default.json()] == [100, 101, *range(108, 156)]
     assert sorted(a["clinical_significance"] for a in default.json()[0]["annotations"]) == [
         "Pathogenic",
         "likely Pathogenic",
     ]
+    tail = await postgres_client.get(report_url, params={"offset": 50})
+    assert [row["pos"] for row in tail.json()] == [156, 157, 158]
+    first = await postgres_client.get(report_url, params={"limit": 1})
+    second = await postgres_client.get(report_url, params={"limit": 1, "offset": 1})
+    assert [row["pos"] for row in first.json()] == [100]
+    assert len(first.json()[0]["annotations"]) == 2
+    assert [row["pos"] for row in second.json()] == [101]
+    normalized = await postgres_client.get(
+        f"{analysis_url}/variants", params={"significance": " LiKeLy__  pathogenic "}
+    )
+    assert [row["pos"] for row in normalized.json()] == [100, 101, 108]
+
     general = await postgres_client.get(f"{analysis_url}/variants", params={"limit": 1})
     assert general.status_code == 200
     assert {a["clinical_significance"] for a in general.json()[0]["annotations"]} == {
@@ -92,14 +104,16 @@ async def test_high_risk_variants_filter_and_warn_until_annotation_completes(pos
         "Pathogenic",
         "likely Pathogenic",
     }
-    relaxed = await postgres_client.get(report_url, params={"min_qual": 99, "min_af": 0.09})
+    relaxed = await postgres_client.get(
+        report_url, params={"min_qual": 99, "min_af": 0.09, "limit": 100}
+    )
     assert [row["pos"] for row in relaxed.json()] == [100, 101, 102, 103, *range(108, 159)]
     strict = await postgres_client.get(report_url, params={"min_qual": 110, "min_af": 0.2})
     assert [row["pos"] for row in strict.json()] == [101, 158]
     assert [
         annotation["clinical_significance"] for annotation in strict.json()[1]["annotations"]
     ] == ["Pathogenic/Likely_pathogenic"]
-    zero_af = await postgres_client.get(report_url, params={"min_af": 0})
+    zero_af = await postgres_client.get(report_url, params={"min_af": 0, "limit": 100})
     assert zero_af.status_code == 200
     assert [row["pos"] for row in zero_af.json()] == [100, 101, 103, *range(108, 160)]
     empty = await postgres_client.get(report_url, params={"min_af": 1})

@@ -6,6 +6,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.schema import CreateSchema
 
 from app.models.annotation import AnnotationFile, VariantAnnotation
@@ -16,6 +17,7 @@ ANNOTATIONS_REVISION = "0007_create_annotations"
 STATUS_REVISION = "0008_track_vcf_annotation"
 ASSEMBLY_REVISION = "0009_assembly_aware_annotations"
 COORDINATE_REVISION = "0010_annotation_coordinate"
+NULLABLE_METADATA_REVISION = "0011_nullable_clinvar_metadata"
 
 
 @pytest.mark.integration
@@ -28,6 +30,7 @@ async def test_annotation_migrations_backfill_existing_matches_and_downgrade(pos
     status = scripts.get_revision(STATUS_REVISION)
     assembly = scripts.get_revision(ASSEMBLY_REVISION)
     coordinate = scripts.get_revision(COORDINATE_REVISION)
+    nullable_metadata = scripts.get_revision(NULLABLE_METADATA_REVISION)
     annotations = scripts.get_revision(ANNOTATIONS_REVISION)
     schema = f"test_analysis_{uuid4().hex}"
 
@@ -124,6 +127,28 @@ async def test_annotation_migrations_backfill_existing_matches_and_downgrade(pos
         await connection.execute(
             update(VcfFile).where(VcfFile.vcf_file_id == matched).values(annotation_completed=True)
         )
+        await connection.run_sync(migrate, (nullable_metadata,), "upgrade")
+        incomplete_match = {
+            "variant_id": variant_id,
+            "annotation_file_id": annotation_file_id,
+            "gene": None,
+            "clinical_significance": None,
+            "assembly": "GRCh38",
+            "coordinate_source": "position_vcf",
+        }
+        statement = (
+            insert(VariantAnnotation)
+            .values([incomplete_match, incomplete_match])
+            .on_conflict_do_nothing(constraint="uq_annotations_classification")
+            .returning(VariantAnnotation.annotation_id)
+        )
+        annotation_id = (await connection.scalars(statement)).one()
+        await connection.execute(
+            VariantAnnotation.__table__.delete().where(
+                VariantAnnotation.annotation_id == annotation_id
+            )
+        )
+        await connection.run_sync(migrate, (nullable_metadata,), "downgrade")
         await connection.run_sync(migrate, (coordinate,), "downgrade")
         provenance = await connection.execute(
             select(VariantAnnotation.clinical_significance, VariantAnnotation.assembly)
