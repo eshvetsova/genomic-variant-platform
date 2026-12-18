@@ -12,4 +12,8 @@ class Settings(BaseSettings):
     )
     LOG_LEVEL: str = "INFO"
     AWS_REGION: str = "eu-north-1"
-    S3_BUCKET_NAME: str = "genomic-variants-bucket-dev"
+    AWS_ACCESS_KEY_ID: str | None = None
+    AWS_SECRET_ACCESS_KEY: SecretStr | None = None
+    S3_BUCKET_NAME: str = "genomic-variants-local"
+    S3_ENDPOINT_URL: str | None = None
+    MAX_UPLOAD_BYTES: int = 104_857_600

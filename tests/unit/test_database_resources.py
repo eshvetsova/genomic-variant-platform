@@ -21,3 +21,13 @@ def test_database_url_is_masked_in_settings_repr():
     settings = Settings(DATABASE_URL=SecretStr("postgresql+asyncpg://user:top-secret@localhost/db"))
     assert "top-secret" not in repr(settings)
     assert str(settings.DATABASE_URL) == "**********"
+
+
+def test_database_resources_accepts_secret_string_url():
+    engine, _ = create_database_resources(
+        SecretStr("postgresql+asyncpg://user:password@localhost:5432/variants_test")
+    )
+    try:
+        assert engine.url.username == "user"
+    finally:
+        asyncio.run(engine.dispose())
