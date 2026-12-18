@@ -6,16 +6,23 @@ from time import perf_counter
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app.api.errors import payload_too_large_response, register_error_handlers
+from app.api.v1.endpoints.annotation_files import router as annotation_files_router
 from app.api.v1.endpoints.projects import router as projects_router
+from app.api.v1.endpoints.vcf_files import router as vcf_files_router
 from app.core.config import Settings
 from app.core.logging_config import configure_logging
 from app.db.session import create_database_resources
+from app.infrastructure.file_storage import FileStorage, S3FileStorage
 from app.schemas.project import HealthRead
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    file_storage: FileStorage | None = None,
+) -> FastAPI:
     app_settings = settings or Settings()
 
     @asynccontextmanager
@@ -34,8 +41,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=f"{app_settings.API_V1_STR}/openapi.json",
         lifespan=lifespan,
     )
+    app.state.settings = app_settings
+    app.state.file_storage = (
+        file_storage if file_storage is not None else S3FileStorage(app_settings)
+    )
     app.include_router(projects_router, prefix=app_settings.API_V1_STR)
+    app.include_router(vcf_files_router, prefix=app_settings.API_V1_STR)
+    app.include_router(annotation_files_router, prefix=app_settings.API_V1_STR)
     request_logger = logging.getLogger("app.requests")
+    register_error_handlers(app)
 
     @app.exception_handler(Exception)
     async def handle_unexpected_exception(request: Request, exc: Exception) -> JSONResponse:
@@ -54,6 +68,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         started = perf_counter()
         status_code = 500
         try:
+            is_upload = request.method == "POST" and request.url.path.endswith(
+                ("/vcf/", "/annotation/")
+            )
+            content_length = request.headers.get("content-length")
+            if is_upload and content_length is not None:
+                try:
+                    oversized = int(content_length) > app_settings.MAX_UPLOAD_BYTES
+                except ValueError:
+                    oversized = False
+                if oversized:
+                    status_code = 413
+                    return payload_too_large_response(app_settings.MAX_UPLOAD_BYTES)
             response = await call_next(request)
             status_code = response.status_code
             return response
