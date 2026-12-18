@@ -9,7 +9,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   lint:
@@ -93,3 +93,113 @@ jobs:
 
       - name: Run tests
         run: poetry run pytest
+
+  check_pr_merge:
+    name: Verify PR merge to main
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !github.event.created && !github.event.deleted && !github.event.forced
+    needs: [lint, format, test]
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      merged: ${{ steps.pr.outputs.merged }}
+    steps:
+      - name: Match the pushed commit to a merged PR
+        id: pr
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          merged="$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls?per_page=100" |
+            jq -s --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              any(.[][]; .merged_at != null and .base.ref == "main" and
+                .base.repo.full_name == $repo and .merge_commit_sha == $sha)
+            ')"
+          printf 'merged=%s\n' "$merged" >> "$GITHUB_OUTPUT"
+          if [[ "$merged" != 'true' ]]; then
+            echo 'Skipping deployment because this commit does not match a PR merged into main.'
+          fi
+
+  deploy:
+    name: Deploy to ECS
+    if: needs.check_pr_merge.outputs.merged == 'true'
+    needs: check_pr_merge
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_REGION: eu-north-1
+      ECR_REPOSITORY: genomic-variant-platform
+      ECS_CLUSTER: variants-prod
+      ECS_SERVICE: variants-api
+    steps:
+      - name: Check out the merged commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Assume the AWS deploy role
+        uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Find the task definition in use
+        id: current
+        run: |
+          arn="$(aws ecs describe-services --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" --query 'services[0].taskDefinition' --output text)"
+          if [[ "$arn" != arn:aws:ecs:*:task-definition/* ]]; then
+            echo "::error::No active task definition found for $ECS_CLUSTER/$ECS_SERVICE."
+            exit 1
+          fi
+          printf 'arn=%s\n' "$arn" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push the Docker image
+        id: image
+        run: |
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          registry="${account}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          tag="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          image="${registry}/${ECR_REPOSITORY}:${tag}"
+
+          aws ecr get-login-password --region "$AWS_REGION" |
+            docker login --username AWS --password-stdin "$registry"
+          docker build --platform linux/amd64 -t "$image" .
+          docker push "$image"
+          printf 'uri=%s\n' "$image" >> "$GITHUB_OUTPUT"
+
+      - name: Set the new image in the task definition
+        id: task
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition-arn: ${{ steps.current.outputs.arn }}
+          container-name: api
+          image: ${{ steps.image.outputs.uri }}
+
+      - name: Update the ECS service
+        id: rollout
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.task.outputs.task-definition }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          service: ${{ env.ECS_SERVICE }}
+          wait-for-service-stability: true
+
+      - name: Confirm ECS is running the new revision
+        env:
+          EXPECTED_TASK: ${{ steps.rollout.outputs.task-definition-arn }}
+        run: |
+          active="$(aws ecs describe-services --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" --query 'services[0].taskDefinition' --output text)"
+          if [[ "$active" != "$EXPECTED_TASK" ]]; then
+            echo '::error::ECS did not retain the new task definition revision.'
+            exit 1
+          fi
