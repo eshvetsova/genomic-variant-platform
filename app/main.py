@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.api.errors import payload_too_large_response, register_error_handlers
+from app.api.v1.endpoints.analysis import router as analysis_router
 from app.api.v1.endpoints.annotation_files import router as annotation_files_router
 from app.api.v1.endpoints.projects import router as projects_router
 from app.api.v1.endpoints.vcf_files import router as vcf_files_router
@@ -48,6 +49,7 @@ def create_app(
     app.include_router(projects_router, prefix=app_settings.API_V1_STR)
     app.include_router(vcf_files_router, prefix=app_settings.API_V1_STR)
     app.include_router(annotation_files_router, prefix=app_settings.API_V1_STR)
+    app.include_router(analysis_router, prefix=app_settings.API_V1_STR)
     request_logger = logging.getLogger("app.requests")
     register_error_handlers(app)
 

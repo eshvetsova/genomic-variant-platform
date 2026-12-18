@@ -9,6 +9,7 @@ class VcfFileRead(ProjectFileRead):
     vcf_file_id: UUID
     sample_count: int
     variant_count: int
+    assembly: str | None
 
 
 class VariantRead(BaseModel):

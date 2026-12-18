@@ -6,6 +6,7 @@ from collections.abc import AsyncIterable
 from pathlib import Path, PurePosixPath
 from uuid import UUID, uuid4
 
+from app.domain.assembly import resolve_assembly, validate_assembly
 from app.domain.errors import (
     InvalidInputError,
     NotFoundError,
@@ -15,7 +16,7 @@ from app.domain.errors import (
 from app.models.annotation import AnnotationFile
 from app.models.vcf import VcfFile
 from app.parsers.annotation import parse_annotation
-from app.parsers.vcf import parse_vcf_stream
+from app.parsers.vcf import parse_vcf_stream, read_vcf_assembly
 from app.repositories.files import AnnotationRepository, VcfRepository
 
 
@@ -76,12 +77,22 @@ class VcfService:
             raise NotFoundError(f"VCF file {file_id} was not found")
 
     async def upload_file(
-        self, project_id: UUID, original: str, chunks: AsyncIterable[bytes], max_bytes: int
+        self,
+        project_id: UUID,
+        original: str,
+        chunks: AsyncIterable[bytes],
+        max_bytes: int,
+        assembly: str | None = None,
     ):
         await self._project(project_id)
+        explicit_assembly = validate_assembly(assembly)
         filename, compressed = _filename(original, (".vcf",), "vcf")
         path = await _stage_upload(chunks, max_bytes)
         try:
+            declared_assembly = await asyncio.to_thread(
+                read_vcf_assembly, path, compressed=compressed, max_bytes=max_bytes
+            )
+            resolved_assembly = resolve_assembly(declared_assembly, explicit_assembly)
             sample_count, variants = await asyncio.to_thread(
                 parse_vcf_stream, path, compressed=compressed, max_bytes=max_bytes
             )
@@ -133,6 +144,7 @@ class VcfService:
                 s3_key=f"projects/{project_id}/vcf/{file_id}",
                 sample_count=sample_count,
                 variant_count=0,
+                assembly=resolved_assembly,
             )
             return await self.repository.create(record, async_variants(), path)
         finally:
@@ -164,9 +176,15 @@ class AnnotationService:
             raise NotFoundError(f"Annotation file {file_id} was not found")
 
     async def upload_file(
-        self, project_id: UUID, original: str, chunks: AsyncIterable[bytes], max_bytes: int
+        self,
+        project_id: UUID,
+        original: str,
+        chunks: AsyncIterable[bytes],
+        max_bytes: int,
+        assembly: str | None = None,
     ):
         await self._project(project_id)
+        resolved_assembly = validate_assembly(assembly)
         filename, compressed = _filename(original, (".tsv", ".txt"), "annotation")
         path = await _stage_upload(chunks, max_bytes)
         try:
@@ -181,6 +199,7 @@ class AnnotationService:
                 s3_key=f"projects/{project_id}/annotation/{file_id}",
                 column_format=parsed.column_format,
                 entry_count=parsed.entry_count,
+                assembly=resolved_assembly,
             )
             return await self.repository.create(record, path)
         finally:

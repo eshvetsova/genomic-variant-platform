@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
 
 from app.api.dependencies import get_vcf_service
 from app.api.errors import COMMON_ERROR_RESPONSES
@@ -66,6 +66,7 @@ async def upload_vcf_file(
     request: Request,
     response: Response,
     file: UploadFile = File(...),
+    assembly: str | None = Form(default=None),
     service: VcfService = Depends(get_vcf_service),
 ) -> VcfFileRead:
     settings = request.app.state.settings
@@ -75,7 +76,7 @@ async def upload_vcf_file(
             yield chunk
 
     item = await service.upload_file(
-        project_id, file.filename or "", chunks(), settings.MAX_UPLOAD_BYTES
+        project_id, file.filename or "", chunks(), settings.MAX_UPLOAD_BYTES, assembly=assembly
     )
     response.headers["Location"] = str(
         request.url_for("get_vcf_file", project_id=str(project_id), vcf_id=str(item.vcf_file_id))
